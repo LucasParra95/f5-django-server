@@ -102,7 +102,7 @@ class TokenObtainPairSerializerCustom(serializers.Serializer):
             raise serializers.ValidationError("Email y password requeridos")
         
         try:
-            user = Usuario.objects.get(email=email.lower(), is_registered=True)
+            user = Usuario.objects.get(email=email.lower(), is_registered=True, is_active=True)
         except Usuario.DoesNotExist:
             raise serializers.ValidationError("Email o contraseña incorrectos")
         
@@ -232,7 +232,7 @@ class PartidoListSerializer(serializers.ModelSerializer):
         model = Partido
         fields = ['id', 'fecha_hora', 'organizador', 'organizador_nombre',
                   'cancha', 'cancha_nombre', 'cupo_total', 'invitacion', 'periodicidad',
-                  'equipos_definidos', 'participantes_count', 'cupo_disponible',
+                  'equipos_definidos', 'estado', 'participantes_count', 'cupo_disponible',
                   'created_at']
         read_only_fields = fields
 
@@ -258,10 +258,10 @@ class PartidoDetailSerializer(serializers.ModelSerializer):
         model = Partido
         fields = ['id', 'fecha_hora', 'organizador', 'organizador_nombre',
                   'cancha', 'cancha_nombre', 'cupo_total', 'periodicidad',
-                  'equipos_definidos', 'resultado', 'invitacion',
+                  'equipos_definidos', 'estado', 'resultado', 'invitacion',
                   'participantes', 'participantes_count', 'cupo_disponible',
                   'en_espera_count', 'created_at', 'updated_at']
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'estado', 'created_at', 'updated_at']
 
     def get_participantes_count(self, obj):
         return obj.participaciones.filter(estado='activo').count()
@@ -288,6 +288,8 @@ class PartidoEditarSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         partido = self.instance
+        if partido.estado == Partido.Estado.CANCELADO:
+            raise serializers.ValidationError("No se puede editar un partido cancelado.")
         if hasattr(partido, 'resultado'):
             raise serializers.ValidationError("No se puede editar un partido con resultado cargado.")
         if partido.fecha_hora <= timezone.now():
@@ -321,21 +323,29 @@ class PartidoEditarSerializer(serializers.ModelSerializer):
 
 class PartidoCrearSerializer(serializers.ModelSerializer):
     """Serializer para crear nuevo partido"""
-    invitacion = InvitacionSerializer(read_only=True)
 
     class Meta:
         model = Partido
-        fields = ['cancha', 'fecha_hora', 'cupo_total', 'invitacion', 'periodicidad']
-        read_only_fields = ['invitacion']
+        fields = ['cancha', 'fecha_hora', 'cupo_total', 'periodicidad']
 
     def validate_cancha(self, value):
         if not value.activa:
             raise serializers.ValidationError("Esta cancha ya no está disponible.")
         return value
-        
+
+    def validate_fecha_hora(self, value):
+        if value <= timezone.now():
+            raise serializers.ValidationError("La fecha y hora deben ser futuras.")
+        return value
+
     def create(self, validated_data):
         validated_data['organizador'] = self.context['request'].user
         return super().create(validated_data)
+
+    def to_representation(self, instance):
+        # La respuesta usa el mismo formato que el listado (trae id, organizador,
+        # cancha_nombre, invitacion, etc.), así el frontend puede agregarla al estado.
+        return PartidoListSerializer(instance, context=self.context).data
 
 
 # ============================================================================
