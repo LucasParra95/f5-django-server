@@ -19,6 +19,7 @@ from api.serializers import (
 )
 from api.services.lista_espera import promover_lista_espera
 from api.services.notifications import fecha_local, notificar_participantes
+from api.services.rotacion import crear_siguiente_instancia, es_vigente, rotar_si_corresponde, rotar_vencidas
 
 
 # ============================================================================
@@ -161,6 +162,12 @@ class PartidoViewSet(viewsets.ModelViewSet):
             return [EsUsuarioAutenticado(), EsOrganizador()]
         return super().get_permissions()
 
+    def list(self, request, *args, **kwargs):
+        # Los semanales ya jugados pasan a su próxima instancia antes de listar
+        if request.user.is_authenticated:
+            rotar_vencidas(self.get_queryset())
+        return super().list(request, *args, **kwargs)
+
     def retrieve(self, request, *args, **kwargs):
         partido = self.get_object()
         serializer_class = (
@@ -188,6 +195,9 @@ class PartidoViewSet(viewsets.ModelViewSet):
 
             cambios = []
             if partido.fecha_hora != fecha_hora:
+                if partido.periodicidad == 'unico':
+                    # La invitación de un partido único vence cuando empieza el partido
+                    Invitacion.objects.filter(partido=partido).update(fecha_expiracion=partido.fecha_hora)
                 cambios.append(f"nueva fecha: {fecha_local(partido.fecha_hora)}")
             if partido.cancha_id != cancha_id:
                 cambios.append(f"nueva cancha: {partido.cancha.nombre}")
@@ -207,10 +217,18 @@ class PartidoViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[EsUsuarioAutenticado, EsOrganizador])
     def cancelar(self, request, pk=None):
         """
-        Baja lógica del partido (solo organizador): lo marca como cancelado, cierra la
-        invitación y avisa a los participantes. No se puede cancelar si ya tiene resultado.
+        Baja lógica del partido (solo organizador): lo marca como cancelado y avisa a los
+        participantes. No se puede cancelar si ya tiene resultado.
+
+        Body (solo partidos semanales): {"alcance": "instancia" | "serie"} (default "instancia")
+        - instancia: se suspende solo esta fecha; la serie sigue con la próxima semana
+          (la invitación pasa a la nueva instancia).
+        - serie: se da de baja toda la serie y se cierra la invitación. Solo desde el partido vigente.
         """
         partido = self.get_object()
+        alcance = request.data.get('alcance', 'instancia')
+        if alcance not in ('instancia', 'serie'):
+            return _error("alcance debe ser 'instancia' o 'serie'")
 
         with transaction.atomic():
             partido = Partido.objects.select_for_update().get(pk=partido.pk)
@@ -220,18 +238,39 @@ class PartidoViewSet(viewsets.ModelViewSet):
             if hasattr(partido, 'resultado'):
                 return _error("No se puede cancelar un partido con resultado cargado")
 
+            semanal = partido.periodicidad == 'semanal'
+            vigente = semanal and es_vigente(partido)
+            if semanal and alcance == 'serie' and not vigente:
+                return _error("Solo se puede cancelar la serie desde su partido vigente")
+
+            fecha = fecha_local(partido.fecha_hora)
             partido.estado = Partido.Estado.CANCELADO
             partido.save(update_fields=['estado', 'updated_at'])
-            Invitacion.objects.filter(partido=partido).update(estado='cancelada')
+
+            siguiente = None
+            if semanal and vigente and alcance == 'instancia':
+                siguiente = crear_siguiente_instancia(partido)  # se lleva la invitación
+                mensaje = (
+                    f"El partido del {fecha} fue cancelado por el organizador. "
+                    f"La serie continúa el {fecha_local(siguiente.fecha_hora)}"
+                )
+            else:
+                Invitacion.objects.filter(partido=partido).update(estado='cancelada')
+                if semanal and alcance == 'serie':
+                    mensaje = f"El organizador canceló la serie de partidos (partido del {fecha})"
+                else:
+                    mensaje = f"El partido del {fecha} fue cancelado por el organizador"
 
             notificar_participantes(
                 partido,
                 tipo=Notificacion.Tipo.PARTIDO_CANCELADO,
-                mensaje=f"El partido del {fecha_local(partido.fecha_hora)} fue cancelado por el organizador",
+                mensaje=mensaje,
                 excluir_usuario=request.user,
             )
 
-        return Response(PartidoDetailSerializer(partido, context=self.get_serializer_context()).data)
+        datos = dict(PartidoDetailSerializer(partido, context=self.get_serializer_context()).data)
+        datos['siguiente_id'] = siguiente.id if siguiente else None
+        return Response(datos)
 
     @action(detail=True, methods=['post'], permission_classes=[EsUsuarioAutenticado])
     def cambiar_equipo(self, request, pk=None):
@@ -598,7 +637,11 @@ class InvitacionPorCodigoView(APIView):
     ignorar_token_invalido = True
 
     def get(self, request, codigo):
-        invitacion = get_object_or_404(Invitacion, codigo_unico=codigo)
+        invitacion = get_object_or_404(Invitacion.objects.select_related('partido'), codigo_unico=codigo)
+
+        # Si el partido semanal ya se jugó, la invitación pasa a la próxima instancia
+        if rotar_si_corresponde(invitacion.partido_id):
+            invitacion = Invitacion.objects.select_related('partido').get(pk=invitacion.pk)
 
         if not invitacion.esta_activa():
             return Response(
@@ -646,9 +689,11 @@ class AceptarInvitacionView(APIView):
         if equipo not in ('A', 'B'):
             return rechazar_antes("Equipo debe ser 'A' o 'B'")
 
-        if hasattr(partido, 'resultado') or (
-            partido.periodicidad == 'unico' and partido.fecha_hora <= timezone.now()
-        ):
+        if hasattr(partido, 'resultado') or partido.fecha_hora <= timezone.now():
+            if partido.periodicidad == 'semanal':
+                # Deja lista la próxima fecha: abrir de nuevo el link lleva a ese partido
+                rotar_si_corresponde(partido.pk)
+                return rechazar_antes('El partido ya se jugó. Abrí de nuevo el link para anotarte al próximo')
             return rechazar_antes('El partido ya se jugó')
 
         if not request.user.is_authenticated and (not nombre or not email):

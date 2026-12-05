@@ -149,6 +149,8 @@ class Partido(models.Model):
     periodicidad = models.CharField(max_length=20, choices=PERIODICIDAD_CHOICES, default='unico')
     equipos_definidos = models.BooleanField(default=False)
     estado = models.CharField(max_length=20, choices=Estado.choices, default=Estado.PROGRAMADO)
+    # Identifica a las instancias de un partido semanal (todas comparten la misma serie)
+    serie = models.UUIDField(null=True, blank=True, db_index=True)
     # Resultado se accede via: partido_instance.resultado (reverse relation)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -159,6 +161,11 @@ class Partido(models.Model):
             models.Index(fields=['organizador', 'fecha_hora']),
             models.Index(fields=['fecha_hora']),
         ]
+
+    def save(self, *args, **kwargs):
+        if self.periodicidad == 'semanal' and self.serie is None:
+            self.serie = uuid.uuid4()
+        super().save(*args, **kwargs)
 
     def cupo_disponible(self, equipo=None):
         """
