@@ -187,12 +187,8 @@ class Partido(models.Model):
         return max(0, cupo_equipo - participantes_equipo)
 
     def lista_espera_disponible(self):
-        """Retorna True si hay lugar en lista de espera"""
-        limite_espera = self.cupo_total  # El doble del cupo
-        total_participantes = self.participaciones.filter(
-            estado__in=['activo', 'en_espera']
-        ).count()
-        return total_participantes < limite_espera
+        """True si la lista de espera admite más gente (hasta `cupo_total` jugadores en espera)."""
+        return self.participaciones.filter(estado='en_espera').count() < self.cupo_total
 
     def __str__(self):
         return f"Partido {self.fecha_hora.strftime('%d/%m/%Y %H:%M')} - {self.cancha.nombre}"
