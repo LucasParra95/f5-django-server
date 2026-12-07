@@ -438,8 +438,88 @@ class PartidoViewSet(viewsets.ModelViewSet):
 # ============================================================================
 # RESULTADO Y ESTADÍSTICAS
 # ============================================================================
+class _ResultadoInvalido(Exception):
+    """El body de un resultado no es válido (se responde 400 con el mensaje)."""
+
+
+def _leer_resultado(partido, data):
+    """
+    Valida el body de un resultado (goles y estadísticas por jugador) contra los jugadores
+    activos del partido. Devuelve (goles_a, goles_b, estadisticas), con estadisticas como
+    [(usuario_id, goles, amarillas, rojas)]. Si no es válido lanza _ResultadoInvalido.
+    """
+    def entero_no_negativo(valor):
+        return isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0
+
+    goles_a = data.get('equipo_a_goles')
+    goles_b = data.get('equipo_b_goles')
+    estadisticas_data = data.get('estadisticas', [])
+
+    if not entero_no_negativo(goles_a) or not entero_no_negativo(goles_b):
+        raise _ResultadoInvalido("Goles inválidos")
+    if not isinstance(estadisticas_data, list):
+        raise _ResultadoInvalido("Estadísticas inválidas")
+
+    # Jugadores activos y su equipo
+    equipo_de = dict(
+        partido.participaciones.filter(estado='activo')
+        .values_list('usuario_id', 'equipo_asignado')
+    )
+
+    estadisticas = []
+    vistos = set()
+    goles_por_equipo = {'A': 0, 'B': 0}
+
+    for stat in estadisticas_data:
+        try:
+            uid = int(stat.get('usuario_id'))
+        except (TypeError, ValueError, AttributeError):
+            raise _ResultadoInvalido("Estadística con jugador inválido")
+
+        if uid not in equipo_de:
+            raise _ResultadoInvalido("Hay estadísticas de un jugador que no participa del partido")
+        if uid in vistos:
+            raise _ResultadoInvalido("Hay estadísticas duplicadas para un jugador")
+        vistos.add(uid)
+
+        goles = stat.get('goles')
+        amarillas = stat.get('amarillas')
+        rojas = stat.get('rojas')
+
+        if any(v is not None and not entero_no_negativo(v) for v in (goles, amarillas, rojas)):
+            raise _ResultadoInvalido("Las estadísticas deben ser enteros mayores o iguales a 0")
+        if (amarillas or 0) > 2 or (rojas or 0) > 1:
+            raise _ResultadoInvalido("Tarjetas fuera de rango")
+
+        if equipo_de[uid] in goles_por_equipo:
+            goles_por_equipo[equipo_de[uid]] += goles or 0
+
+        estadisticas.append((uid, goles, amarillas, rojas))
+
+    if goles_por_equipo['A'] > goles_a or goles_por_equipo['B'] > goles_b:
+        raise _ResultadoInvalido("La suma de goles individuales supera los goles del equipo")
+
+    return goles_a, goles_b, estadisticas
+
+
+def _guardar_estadisticas(resultado, estadisticas):
+    EstadisticasPartido.objects.bulk_create([
+        EstadisticasPartido(
+            resultado=resultado,
+            usuario_id=uid,
+            goles=goles,
+            tarjetas_amarillas=amarillas,
+            tarjetas_rojas=rojas,
+        )
+        for uid, goles, amarillas, rojas in estadisticas
+    ])
+
+
 class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
-    """ViewSet para resultados de partidos"""
+    """
+    Resultados de partidos. Los ven el organizador y los participantes del partido;
+    solo el organizador los crea y los modifica (PUT).
+    """
     queryset = Resultado.objects.all()
     serializer_class = ResultadoSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
@@ -469,15 +549,8 @@ class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
             ]
         }
         """
-        equipo_a_goles = request.data.get('equipo_a_goles')
-        equipo_b_goles = request.data.get('equipo_b_goles')
-        estadisticas_data = request.data.get('estadisticas', [])
-
         def error(msg):
             return Response({"error": msg}, status=status.HTTP_400_BAD_REQUEST)
-
-        def entero_no_negativo(valor):
-            return isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0
 
         try:
             partido_id = int(request.data.get('partido_id'))
@@ -501,50 +574,10 @@ class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
         if partido.fecha_hora > timezone.now():
             return error("El partido todavía no se jugó")
 
-        if not entero_no_negativo(equipo_a_goles) or not entero_no_negativo(equipo_b_goles):
-            return error("Goles inválidos")
-
-        if not isinstance(estadisticas_data, list):
-            return error("Estadísticas inválidas")
-
-        # Jugadores activos y su equipo
-        equipo_de = dict(
-            partido.participaciones.filter(estado='activo')
-            .values_list('usuario_id', 'equipo_asignado')
-        )
-
-        estadisticas = []
-        vistos = set()
-        goles_por_equipo = {'A': 0, 'B': 0}
-
-        for stat in estadisticas_data:
-            try:
-                uid = int(stat.get('usuario_id'))
-            except (TypeError, ValueError, AttributeError):
-                return error("Estadística con jugador inválido")
-
-            if uid not in equipo_de:
-                return error("Hay estadísticas de un jugador que no participa del partido")
-            if uid in vistos:
-                return error("Hay estadísticas duplicadas para un jugador")
-            vistos.add(uid)
-
-            goles = stat.get('goles')
-            amarillas = stat.get('amarillas')
-            rojas = stat.get('rojas')
-
-            if any(v is not None and not entero_no_negativo(v) for v in (goles, amarillas, rojas)):
-                return error("Las estadísticas deben ser enteros mayores o iguales a 0")
-            if (amarillas or 0) > 2 or (rojas or 0) > 1:
-                return error("Tarjetas fuera de rango")
-
-            if equipo_de[uid] in goles_por_equipo:
-                goles_por_equipo[equipo_de[uid]] += goles or 0
-
-            estadisticas.append((uid, goles, amarillas, rojas))
-
-        if goles_por_equipo['A'] > equipo_a_goles or goles_por_equipo['B'] > equipo_b_goles:
-            return error("La suma de goles individuales supera los goles del equipo")
+        try:
+            goles_a, goles_b, estadisticas = _leer_resultado(partido, request.data)
+        except _ResultadoInvalido as e:
+            return error(str(e))
 
         fecha = timezone.localtime(partido.fecha_hora)
 
@@ -556,21 +589,11 @@ class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
 
             resultado = Resultado.objects.create(
                 partido=partido,
-                equipo_a_goles=equipo_a_goles,
-                equipo_b_goles=equipo_b_goles,
+                equipo_a_goles=goles_a,
+                equipo_b_goles=goles_b,
                 cargado_por=request.user
             )
-
-            EstadisticasPartido.objects.bulk_create([
-                EstadisticasPartido(
-                    resultado=resultado,
-                    usuario_id=uid,
-                    goles=goles,
-                    tarjetas_amarillas=amarillas,
-                    tarjetas_rojas=rojas,
-                )
-                for uid, goles, amarillas, rojas in estadisticas
-            ])
+            _guardar_estadisticas(resultado, estadisticas)
 
             destinatarios = partido.participaciones.filter(
                 estado='activo',
@@ -584,13 +607,66 @@ class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
                     tipo=Notificacion.Tipo.RESULTADO_CARGADO,
                     mensaje=(
                         f"El resultado del partido del día {fecha:%d/%m/%Y} "
-                        f"ha sido cargado: {equipo_a_goles} - {equipo_b_goles}"
+                        f"ha sido cargado: {goles_a} - {goles_b}"
                     ),
                 )
                 for uid in destinatarios
             ])
 
         return Response(ResultadoSerializer(resultado).data, status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        """
+        Modifica un resultado ya cargado (solo el organizador, en cualquier momento).
+        Mismo body que `crear_resultado` (sin `partido_id`): reemplaza los goles y las
+        estadísticas. Si algo cambió, avisa a los jugadores activos con cuenta.
+        """
+        resultado = self.get_object()
+        partido = resultado.partido
+
+        if partido.organizador != request.user:
+            return _error("Solo el organizador puede modificar el resultado", status.HTTP_403_FORBIDDEN)
+
+        try:
+            goles_a, goles_b, estadisticas = _leer_resultado(partido, request.data)
+        except _ResultadoInvalido as e:
+            return _error(str(e))
+
+        with transaction.atomic():
+            resultado = Resultado.objects.select_for_update().get(pk=resultado.pk)
+
+            antes = (
+                resultado.equipo_a_goles,
+                resultado.equipo_b_goles,
+                sorted(resultado.estadisticas.values_list(
+                    'usuario_id', 'goles', 'tarjetas_amarillas', 'tarjetas_rojas')),
+            )
+            if antes == (goles_a, goles_b, sorted(estadisticas)):
+                return Response(ResultadoSerializer(resultado).data)
+
+            resultado.equipo_a_goles = goles_a
+            resultado.equipo_b_goles = goles_b
+            resultado.save(update_fields=['equipo_a_goles', 'equipo_b_goles', 'updated_at'])
+            resultado.estadisticas.all().delete()
+            _guardar_estadisticas(resultado, estadisticas)
+
+            destinatarios = (
+                partido.participaciones.filter(estado='activo', usuario__is_registered=True)
+                .exclude(usuario=request.user)
+                .values_list('usuario_id', flat=True)
+            )
+            fecha = fecha_local(partido.fecha_hora, '%d/%m/%Y')
+            Notificacion.objects.bulk_create([
+                Notificacion(
+                    usuario_id=uid,
+                    partido=partido,
+                    tipo=Notificacion.Tipo.RESULTADO_CARGADO,
+                    mensaje=f"El resultado del partido del día {fecha} fue modificado: {goles_a} - {goles_b}",
+                )
+                for uid in destinatarios
+            ])
+
+        return Response(ResultadoSerializer(resultado).data)
 
 
 # ============================================================================
