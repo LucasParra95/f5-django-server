@@ -1,5 +1,7 @@
 from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
+from django.db.models import Q
+from api.texto import normalizar
 from django.utils import timezone
 import uuid
 import secrets
@@ -51,17 +53,85 @@ class Usuario(models.Model):
 
 
 # ============================================================================
+# LOCALIDAD
+# ============================================================================
+class Localidad(models.Model):
+    """
+    Entidad geográfica del catálogo, independiente del país y de la fuente de datos.
+    La identidad es el id interno; (pais, fuente, codigo_externo) permite reimportar.
+    """
+    id = models.AutoField(primary_key=True)
+    nombre = models.CharField(max_length=150)
+    nombre_busqueda = models.CharField(max_length=150, editable=False)  # normalizado, para autocompletar
+    pais = models.CharField(max_length=2)  # ISO 3166-1 alpha-2
+    division_administrativa_1 = models.CharField(max_length=150, blank=True)  # provincia, estado, región
+    division_administrativa_2 = models.CharField(max_length=150, blank=True)  # departamento, partido, municipio
+    fuente = models.CharField(max_length=30, blank=True)  # georef, manual...
+    codigo_externo = models.CharField(max_length=100, blank=True)
+    latitud = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)  # centroide
+    longitud = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['nombre']
+        verbose_name_plural = 'localidades'
+        indexes = [
+            models.Index(fields=['pais', 'nombre_busqueda']),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['pais', 'fuente', 'codigo_externo'],
+                condition=~Q(codigo_externo=''),
+                name='localidad_fuente_codigo_unico',
+            ),
+            models.CheckConstraint(
+                condition=(Q(latitud__isnull=True, longitud__isnull=True)
+                           | Q(latitud__isnull=False, longitud__isnull=False)),
+                name='localidad_coordenadas_en_par',
+            ),
+            models.CheckConstraint(
+                condition=Q(latitud__isnull=True) | Q(latitud__range=(-90, 90)),
+                name='localidad_latitud_valida',
+            ),
+            models.CheckConstraint(
+                condition=Q(longitud__isnull=True) | Q(longitud__range=(-180, 180)),
+                name='localidad_longitud_valida',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.pais = (self.pais or '').upper()
+        self.nombre_busqueda = normalizar(self.nombre)
+        # update_or_create guarda solo los campos de `defaults`: los derivados deben ir siempre
+        if kwargs.get('update_fields') is not None:
+            kwargs['update_fields'] = {*kwargs['update_fields'], 'pais', 'nombre_busqueda'}
+        super().save(*args, **kwargs)
+
+        def __str__(self):
+            return f"{self.nombre} ({self.pais})"
+
+    
+# ============================================================================
 # CANCHA
 # ============================================================================
 class Cancha(models.Model):
     """
-    Modelo de Cancha de futbol 5.
+    Cancha de fútbol 5. La ubicación puede venir del catálogo (localidad_ref) o ser texto libre.
+    Con localidad_ref, localidad/provincia/pais se copian del catálogo al guardar.
     """
     id = models.AutoField(primary_key=True)
     nombre = models.CharField(max_length=200)
     direccion = models.CharField(max_length=255)
     localidad = models.CharField(max_length=150)
-    provincia = models.CharField(max_length=150)
+    provincia = models.CharField(max_length=150, blank=True)  # provincia, estado o región (texto libre)
+    pais = models.CharField(max_length=2)  # ISO alpha-2; sin default: el alta debe indicarlo
+    localidad_ref = models.ForeignKey(
+        Localidad, on_delete=models.PROTECT, null=True, blank=True, related_name='canchas'
+    )
+    # localidad normalizada (minúsculas, sin tildes): permite filtrar también las canchas sin localidad_ref
+    localidad_clave = models.CharField(max_length=150, blank=True, default='', editable=False)
+    latitud = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitud = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     telefono = models.CharField(max_length=20, null=True, blank=True)
     sitio_web = models.URLField(null=True, blank=True)
     activa = models.BooleanField(default=True)
@@ -75,7 +145,38 @@ class Cancha(models.Model):
         ordering = ['nombre']
         indexes = [
             models.Index(fields=['localidad', 'provincia']),
+            models.Index(fields=['pais', 'localidad_clave']),
         ]
+        constraints = [
+            models.CheckConstraint(
+                condition=(Q(latitud__isnull=True, longitud__isnull=True)
+                           | Q(latitud__isnull=False, longitud__isnull=False)),
+                name='cancha_coordenadas_en_par',
+            ),
+            models.CheckConstraint(
+                condition=Q(latitud__isnull=True) | Q(latitud__range=(-90, 90)),
+                name='cancha_latitud_valida',
+            ),
+            models.CheckConstraint(
+                condition=Q(longitud__isnull=True) | Q(longitud__range=(-180, 180)),
+                name='cancha_longitud_valida',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.localidad_ref_id:
+            ref = self.localidad_ref
+            self.localidad = ref.nombre
+            self.provincia = ref.division_administrativa_1
+            self.pais = ref.pais
+        self.pais = (self.pais or '').upper()
+        self.localidad_clave = normalizar(self.localidad)
+        # con update_fields, los campos derivados también deben guardarse
+        if kwargs.get('update_fields') is not None:
+            kwargs['update_fields'] = {
+                *kwargs['update_fields'], 'localidad', 'provincia', 'pais', 'localidad_clave',
+            }
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.nombre} - {self.localidad}"

@@ -5,17 +5,18 @@ from rest_framework.views import APIView
 from rest_framework.throttling import ScopedRateThrottle
 from django.shortcuts import get_object_or_404
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Case, IntegerField, Value, When
+from api.texto import normalizar
 from django.utils import timezone
 from api.models import (
     Usuario, Cancha, Invitacion, Partido, ParticipacionPartido,
-    Resultado, EstadisticasPartido, Notificacion
+    Resultado, EstadisticasPartido, Notificacion, Localidad
 )
 from api.serializers import (
     UsuarioRegistroSerializer, UsuarioPerfilSerializer, UsuarioActualizarSerializer,
     CanchaSerializer, PartidoListSerializer,
     PartidoDetailSerializer, PartidoPublicoSerializer, PartidoEditarSerializer, PartidoCrearSerializer, ParticipacionPartidoSerializer, ResultadoSerializer,
-    NotificacionSerializer, TokenObtainPairSerializerCustom
+    NotificacionSerializer, TokenObtainPairSerializerCustom, LocalidadSerializer
 )
 from api.services.lista_espera import promover_lista_espera
 from api.services.notifications import fecha_local, notificar_participantes
@@ -111,14 +112,66 @@ class UsuarioViewSet(viewsets.GenericViewSet):
 # CANCHA
 # ============================================================================
 class CanchaViewSet(viewsets.ModelViewSet):
-    """ViewSet para gestionar canchas"""
+    """
+    Canchas activas. Filtros opcionales: ?localidad=<id> (incluye las cargadas como texto libre
+    con la misma localidad y país), ?pais=AR, ?search=texto (nombre o localidad, sin tildes).
+    """
     queryset = Cancha.objects.filter(activa=True)
     serializer_class = CanchaSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     http_method_names = ['get', 'post', 'head', 'options']
 
+    def get_queryset(self):
+        qs = Cancha.objects.filter(activa=True)
+        params = self.request.query_params
+
+        pais = params.get('pais', '').strip().upper()
+        if pais:
+            qs = qs.filter(pais=pais)
+
+        if params.get('localidad') not in (None, ''):
+            localidad = Localidad.objects.filter(pk=_entero(params['localidad'])).first()
+            if localidad is None:
+                return qs.none()
+            qs = qs.filter(
+                Q(localidad_ref=localidad)
+                | Q(pais=localidad.pais, localidad_clave=localidad.nombre_busqueda)
+            )
+
+        busqueda = params.get('search', '').strip()
+        if busqueda:
+            qs = qs.filter(
+                Q(nombre__icontains=busqueda) | Q(localidad_clave__icontains=normalizar(busqueda))
+            )
+        return qs
+
     def perform_create(self, serializer):
         serializer.save(creado_por=self.request.user)
+
+
+class LocalidadViewSet(viewsets.ReadOnlyModelViewSet):
+    """Catálogo de localidades para el autocompletado: ?search=texto&pais=AR"""
+    serializer_class = LocalidadSerializer
+    permission_classes = [permissions.AllowAny]
+
+    def get_queryset(self):
+        qs = Localidad.objects.all()
+        params = self.request.query_params
+
+        pais = params.get('pais', '').strip().upper()
+        if pais:
+            qs = qs.filter(pais=pais)
+
+        texto = normalizar(params.get('search', ''))
+        if texto:
+            qs = qs.filter(nombre_busqueda__icontains=texto).annotate(
+                prioridad=Case(
+                    When(nombre_busqueda__startswith=texto, then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            ).order_by('prioridad', 'nombre')
+        return qs
 
 
 # ============================================================================

@@ -1,10 +1,11 @@
+import re
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from django.contrib.auth.hashers import make_password
 from django.utils import timezone
 from api.models import (
     Usuario, Cancha, Invitacion, Partido, ParticipacionPartido,
-    Resultado, EstadisticasPartido, Notificacion
+    Resultado, EstadisticasPartido, Notificacion, Localidad
 )
 
 
@@ -127,13 +128,55 @@ class TokenObtainPairSerializerCustom(serializers.Serializer):
 # ============================================================================
 # CANCHA
 # ============================================================================
+class LocalidadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Localidad
+        fields = ['id', 'nombre', 'pais', 'division_administrativa_1',
+                  'division_administrativa_2', 'latitud', 'longitud']
+        read_only_fields = fields
+
+
 class CanchaSerializer(serializers.ModelSerializer):
-    """Serializer de Cancha"""
+    """
+    Alta con localidad del catálogo (localidad_ref) o con texto libre (pais + localidad).
+    Con localidad_ref, localidad/provincia/pais se toman del catálogo.
+    """
     class Meta:
         model = Cancha
-        fields = ['id', 'nombre', 'direccion', 'localidad', 'provincia', 
-                  'telefono', 'sitio_web', 'created_at']
+        fields = ['id', 'nombre', 'direccion', 'localidad', 'provincia', 'pais',
+                  'localidad_ref', 'latitud', 'longitud', 'telefono', 'sitio_web', 'created_at']
         read_only_fields = ['id', 'created_at']
+        extra_kwargs = {
+            'localidad': {'required': False},
+            'pais': {'required': False},
+        }
+
+    def validate_pais(self, value):
+        value = value.strip().upper()
+        if not re.fullmatch(r'[A-Z]{2}', value):
+            raise serializers.ValidationError("El país debe ser un código de dos letras (ej: AR).")
+        return value
+
+    def validate(self, attrs):
+        ref = attrs.get('localidad_ref')
+        if ref:
+            pais = attrs.get('pais')
+            if pais and pais != ref.pais:
+                raise serializers.ValidationError(
+                    {'pais': "No coincide con el país de la localidad elegida."}
+                )
+            attrs['pais'] = ref.pais
+            attrs['localidad'] = ref.nombre
+            attrs['provincia'] = ref.division_administrativa_1
+        else:
+            if not attrs.get('pais'):
+                raise serializers.ValidationError({'pais': "Indicá el país."})
+            if not (attrs.get('localidad') or '').strip():
+                raise serializers.ValidationError({'localidad': "Indicá la localidad."})
+
+        if (attrs.get('latitud') is None) != (attrs.get('longitud') is None):
+            raise serializers.ValidationError({'latitud': "Enviá latitud y longitud juntas."})
+        return attrs
 
 
 # ============================================================================
