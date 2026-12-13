@@ -135,6 +135,8 @@ class Cancha(models.Model):
     telefono = models.CharField(max_length=20, null=True, blank=True)
     sitio_web = models.URLField(null=True, blank=True)
     activa = models.BooleanField(default=True)
+    # La comisión vence sola: destacada = fecha futura. Se edita directo en la base de datos
+    destacada_hasta = models.DateTimeField(null=True, blank=True)
     creado_por = models.ForeignKey(
         Usuario, on_delete=models.SET_NULL, null=True, blank=True,
         related_name='canchas_creadas'
@@ -142,7 +144,7 @@ class Cancha(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ['nombre']
+        ordering = ['nombre', 'id']
         indexes = [
             models.Index(fields=['localidad', 'provincia']),
             models.Index(fields=['pais', 'localidad_clave']),
@@ -177,6 +179,10 @@ class Cancha(models.Model):
                 *kwargs['update_fields'], 'localidad', 'provincia', 'pais', 'localidad_clave',
             }
         super().save(*args, **kwargs)
+
+    @property
+    def destacada(self):
+        return self.destacada_hasta is not None and self.destacada_hasta > timezone.now()
 
     def __str__(self):
         return f"{self.nombre} - {self.localidad}"

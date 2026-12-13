@@ -143,7 +143,13 @@ class CanchaViewSet(viewsets.ModelViewSet):
             qs = qs.filter(
                 Q(nombre__icontains=busqueda) | Q(localidad_clave__icontains=normalizar(busqueda))
             )
-        return qs
+        return qs.annotate(
+            _orden_destacada=Case(
+                When(destacada_hasta__gt=timezone.now(), then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            )
+        ).order_by('_orden_destacada', 'nombre', 'id')
 
     def perform_create(self, serializer):
         serializer.save(creado_por=self.request.user)

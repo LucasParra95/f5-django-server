@@ -141,10 +141,11 @@ class CanchaSerializer(serializers.ModelSerializer):
     Alta con localidad del catálogo (localidad_ref) o con texto libre (pais + localidad).
     Con localidad_ref, localidad/provincia/pais se toman del catálogo.
     """
+    destacada = serializers.BooleanField(read_only=True)
     class Meta:
         model = Cancha
         fields = ['id', 'nombre', 'direccion', 'localidad', 'provincia', 'pais',
-                  'localidad_ref', 'latitud', 'longitud', 'telefono', 'sitio_web', 'created_at']
+                  'localidad_ref', 'latitud', 'longitud', 'telefono', 'sitio_web', 'destacada', 'created_at']
         read_only_fields = ['id', 'created_at']
         extra_kwargs = {
             'localidad': {'required': False},
