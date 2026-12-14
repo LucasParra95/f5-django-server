@@ -7,6 +7,7 @@ from api.models import (
     Usuario, Cancha, Invitacion, Partido, ParticipacionPartido,
     Resultado, EstadisticasPartido, Notificacion, Localidad
 )
+from api.services.cuentas import tokens_para
 
 
 # ============================================================================
@@ -18,45 +19,6 @@ class UsuarioSerializer(serializers.ModelSerializer):
         model = Usuario
         fields = ['id', 'nombre', 'email', 'is_registered', 'created_at']
         read_only_fields = ['id', 'is_registered', 'created_at']
-
-
-class UsuarioRegistroSerializer(serializers.ModelSerializer):
-    """Serializer para registro de nuevo usuario"""
-    password = serializers.CharField(write_only=True, required=True, min_length=6)
-    password2 = serializers.CharField(write_only=True, required=True, min_length=6)
-
-    class Meta:
-        model = Usuario
-        fields = ['nombre', 'email', 'password', 'password2']
-        # La unicidad se valida en validate_email: un fantasma puede reclamar su email
-        extra_kwargs = {'email': {'validators': []}}
-
-    def validate_email(self, value):
-        value = value.strip().lower()
-        if Usuario.objects.filter(email=value, is_registered=True).exists():
-            raise serializers.ValidationError("Ya existe una cuenta con este email.")
-        return value
-
-    def validate(self, data):
-        if data['password'] != data['password2']:
-            raise serializers.ValidationError({"password": "Las contraseñas no coinciden."})
-        return data
-
-    def create(self, validated_data):
-        validated_data.pop('password2')
-        password = validated_data.pop('password')
-        # validate_email descartó los registrados: si el email existe, es un fantasma
-        # y se reutiliza la misma fila para conservar su historial de partidos
-        user = Usuario.objects.filter(email=validated_data['email']).first()
-        if user is None:
-            user = Usuario(**validated_data)
-        else:
-            user.nombre = validated_data['nombre']        
-        user.password_hash = make_password(password)
-        user.is_registered = True
-        user.save()
-        return user
-
 
 class UsuarioPerfilSerializer(serializers.ModelSerializer):
     """Serializer para perfil de usuario con estadísticas"""
@@ -112,16 +74,8 @@ class TokenObtainPairSerializerCustom(serializers.Serializer):
         if not check_password(password, user.password_hash):
             raise serializers.ValidationError("Email o contraseña incorrectos")
         
-        # Generar tokens
-        from rest_framework_simplejwt.tokens import RefreshToken
-        refresh = RefreshToken()
-        refresh['email'] = user.email
-        refresh['nombre'] = user.nombre
-        refresh['user_id'] = user.id
-        
         return {
-            'refresh': str(refresh),
-            'access': str(refresh.access_token),
+            **tokens_para(user),
             'user': UsuarioSerializer(user).data,
         }
 

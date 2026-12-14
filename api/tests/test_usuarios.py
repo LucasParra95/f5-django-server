@@ -1,95 +1,13 @@
-from django.contrib.auth.hashers import check_password, make_password
+from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 from rest_framework.throttling import ScopedRateThrottle
 
-from api.models import ParticipacionPartido, Usuario
+from api.models import Usuario
 
-from .helpers import anotar, crear_partido, crear_usuario
-
-
-class RegistroTests(TestCase):
-    def setUp(self):
-        cache.clear()
-        self.client = APIClient()
-
-    def registrar(self, **cambios):
-        datos = {
-            'nombre': 'Ana',
-            'email': 'ana@test.com',
-            'password': 'secreto123',
-            'password2': 'secreto123',
-        }
-        datos.update(cambios)
-        return self.client.post(reverse('registro'), datos, format='json')
-
-    def test_crea_un_usuario_registrado_con_la_clave_hasheada(self):
-        r = self.registrar()
-
-        self.assertEqual(r.status_code, 201)
-        usuario = Usuario.objects.get(email='ana@test.com')
-        self.assertTrue(usuario.is_registered)
-        self.assertNotEqual(usuario.password_hash, 'secreto123')
-        self.assertTrue(check_password('secreto123', usuario.password_hash))
-        self.assertNotIn('password', r.data)
-
-    def test_normaliza_el_email(self):
-        r = self.registrar(email='ANA@Test.com')
-
-        self.assertEqual(r.status_code, 201)
-        self.assertTrue(Usuario.objects.filter(email='ana@test.com', is_registered=True).exists())
-
-    def test_un_fantasma_reclama_su_cuenta_y_conserva_sus_partidos(self):
-        fantasma = crear_usuario(registrado=False, nombre='Ana vieja', email='ana@test.com')
-        partido = crear_partido(crear_usuario())
-        anotar(partido, fantasma, 'A')
-
-        r = self.registrar()
-
-        self.assertEqual(r.status_code, 201)
-        self.assertEqual(Usuario.objects.filter(email='ana@test.com').count(), 1)
-        fantasma.refresh_from_db()
-        self.assertTrue(fantasma.is_registered)
-        self.assertEqual(fantasma.nombre, 'Ana')
-        self.assertTrue(ParticipacionPartido.objects.filter(partido=partido, usuario=fantasma).exists())
-
-    def test_email_de_cuenta_registrada_devuelve_400(self):
-        crear_usuario(registrado=True, email='ana@test.com')
-
-        for email in ('ana@test.com', 'ANA@test.com'):
-            with self.subTest(email=email):
-                r = self.registrar(email=email)
-                self.assertEqual(r.status_code, 400)
-                self.assertIn('email', r.data)
-
-    def test_claves_que_no_coinciden_devuelven_400(self):
-        r = self.registrar(password2='distinta123')
-
-        self.assertEqual(r.status_code, 400)
-        self.assertIn('password', r.data)
-        self.assertFalse(Usuario.objects.exists())
-
-    def test_clave_corta_devuelve_400(self):
-        r = self.registrar(password='abc', password2='abc')
-
-        self.assertEqual(r.status_code, 400)
-        self.assertFalse(Usuario.objects.exists())
-
-    def test_faltan_campos_devuelve_400(self):
-        completos = {
-            'nombre': 'Ana',
-            'email': 'ana@test.com',
-            'password': 'secreto123',
-            'password2': 'secreto123',
-        }
-        for campo in completos:
-            with self.subTest(campo=campo):
-                datos = {k: v for k, v in completos.items() if k != campo}
-                r = self.client.post(reverse('registro'), datos, format='json')
-                self.assertEqual(r.status_code, 400)
-        self.assertFalse(Usuario.objects.exists())
+from .helpers import crear_usuario
 
 
 class LoginTests(TestCase):

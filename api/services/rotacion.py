@@ -71,6 +71,8 @@ def rotar_si_corresponde(partido_id):
             or partido.fecha_hora > timezone.now()
         ):
             return None
+        if not Invitacion.objects.filter(partido=partido, estado='activa').exists():
+            return None  # serie dada de baja (p. ej. su organizador eliminó la cuenta)
         if not es_vigente(partido):
             return None
         return crear_siguiente_instancia(partido)

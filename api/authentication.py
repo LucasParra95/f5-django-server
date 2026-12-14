@@ -42,4 +42,7 @@ class CustomJWTAuthentication(JWTAuthentication):
         if not user.is_active:
             raise AuthenticationFailed('Usuario inactivo')
 
+        if validated_token.get('sv', 0) != user.sesion_version:
+            raise AuthenticationFailed('Sesión vencida')
+
         return (user, validated_token)
