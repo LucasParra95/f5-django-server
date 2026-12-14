@@ -161,6 +161,7 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:5173",
     "https://futbol-turnos-app.vercel.app",
     "https://f5club.net",
+    "https://www.f5club.net",
 ]
 
 # Django REST Framework
