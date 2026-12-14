@@ -13,7 +13,7 @@ from api.models import (
     Resultado, EstadisticasPartido, Notificacion, Localidad
 )
 from api.serializers import (
-    UsuarioRegistroSerializer, UsuarioPerfilSerializer, UsuarioActualizarSerializer,
+    UsuarioPerfilSerializer, UsuarioActualizarSerializer,
     CanchaSerializer, PartidoListSerializer,
     PartidoDetailSerializer, PartidoPublicoSerializer, PartidoEditarSerializer, PartidoCrearSerializer, ParticipacionPartidoSerializer, ResultadoSerializer,
     NotificacionSerializer, TokenObtainPairSerializerCustom, LocalidadSerializer
@@ -79,14 +79,6 @@ class TokenObtainPairViewCustom(generics.GenericAPIView):
         serializer.is_valid(raise_exception=True)
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
-
-class RegistroView(generics.CreateAPIView):
-    """Endpoint para registrar nuevo usuario"""
-    queryset = Usuario.objects.all()
-    serializer_class = UsuarioRegistroSerializer
-    permission_classes = [permissions.AllowAny]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = 'auth'
 
 
 # ============================================================================

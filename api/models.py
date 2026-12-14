@@ -21,6 +21,9 @@ class Usuario(models.Model):
     password_hash = models.CharField(max_length=255, null=True, blank=True)
     is_registered = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
+    # Sube al cambiar/restablecer la clave o dar de baja: invalida los tokens anteriores
+    sesion_version = models.IntegerField(default=0)
+    eliminado_en = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -50,6 +53,42 @@ class Usuario(models.Model):
     def __str__(self):
         estado = "Registrado" if self.is_registered else "Fantasma"
         return f"{self.nombre} ({self.email}) - {estado}"
+
+
+# ============================================================================
+# TOKEN DE EMAIL (verificación de registro y recuperación de contraseña)
+# ============================================================================
+class TokenEmail(models.Model):
+    """
+    Enlace de un solo uso enviado por email. Se guarda solo el hash del token.
+    - registro: guarda nombre y clave hasheada; la cuenta se crea al confirmar.
+    - recuperacion: apunta a la cuenta cuya clave se va a cambiar.
+    """
+    class Tipo(models.TextChoices):
+        REGISTRO = 'registro', 'Verificación de registro'
+        RECUPERACION = 'recuperacion', 'Recuperación de contraseña'
+
+    id = models.AutoField(primary_key=True)
+    tipo = models.CharField(max_length=20, choices=Tipo.choices)
+    email = models.EmailField()
+    usuario = models.ForeignKey(
+        Usuario, on_delete=models.CASCADE, null=True, blank=True, related_name='tokens_email'
+    )
+    nombre = models.CharField(max_length=150, blank=True)
+    password_hash = models.CharField(max_length=255, blank=True)
+    token_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expira_en = models.DateTimeField()
+    usado_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['tipo', 'email'])]
+
+    def vigente(self):
+        return self.usado_en is None and self.expira_en > timezone.now()
+
+    def __str__(self):
+        return f"{self.get_tipo_display()} - {self.email}"
 
 
 # ============================================================================
