@@ -17,7 +17,7 @@ def crear_usuario(registrado=True, nombre=None, email=None):
     )
 
 
-def crear_partido(organizador, cupo_total=4, dias=1):
+def crear_partido(organizador, cupo_total=4, dias=1, periodicidad='unico'):
     """Crea un partido futuro. El signal post_save genera su Invitacion."""
     cancha = Cancha.objects.create(
         nombre='Cancha Test',
@@ -30,6 +30,7 @@ def crear_partido(organizador, cupo_total=4, dias=1):
         cancha=cancha,
         fecha_hora=timezone.now() + timedelta(days=dias),
         cupo_total=cupo_total,
+        periodicidad=periodicidad,
     )
 
 

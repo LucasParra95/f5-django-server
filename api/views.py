@@ -5,20 +5,22 @@ from rest_framework.views import APIView
 from rest_framework.throttling import ScopedRateThrottle
 from django.shortcuts import get_object_or_404
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Case, IntegerField, Value, When
+from api.texto import normalizar
 from django.utils import timezone
 from api.models import (
     Usuario, Cancha, Invitacion, Partido, ParticipacionPartido,
-    Resultado, EstadisticasPartido, Notificacion
+    Resultado, EstadisticasPartido, Notificacion, Localidad
 )
 from api.serializers import (
     UsuarioRegistroSerializer, UsuarioPerfilSerializer, UsuarioActualizarSerializer,
     CanchaSerializer, PartidoListSerializer,
     PartidoDetailSerializer, PartidoPublicoSerializer, PartidoEditarSerializer, PartidoCrearSerializer, ParticipacionPartidoSerializer, ResultadoSerializer,
-    NotificacionSerializer, TokenObtainPairSerializerCustom
+    NotificacionSerializer, TokenObtainPairSerializerCustom, LocalidadSerializer
 )
 from api.services.lista_espera import promover_lista_espera
 from api.services.notifications import fecha_local, notificar_participantes
+from api.services.rotacion import crear_siguiente_instancia, es_vigente, rotar_si_corresponde, rotar_vencidas
 
 
 # ============================================================================
@@ -110,14 +112,72 @@ class UsuarioViewSet(viewsets.GenericViewSet):
 # CANCHA
 # ============================================================================
 class CanchaViewSet(viewsets.ModelViewSet):
-    """ViewSet para gestionar canchas"""
+    """
+    Canchas activas. Filtros opcionales: ?localidad=<id> (incluye las cargadas como texto libre
+    con la misma localidad y país), ?pais=AR, ?search=texto (nombre o localidad, sin tildes).
+    """
     queryset = Cancha.objects.filter(activa=True)
     serializer_class = CanchaSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     http_method_names = ['get', 'post', 'head', 'options']
 
+    def get_queryset(self):
+        qs = Cancha.objects.filter(activa=True)
+        params = self.request.query_params
+
+        pais = params.get('pais', '').strip().upper()
+        if pais:
+            qs = qs.filter(pais=pais)
+
+        if params.get('localidad') not in (None, ''):
+            localidad = Localidad.objects.filter(pk=_entero(params['localidad'])).first()
+            if localidad is None:
+                return qs.none()
+            qs = qs.filter(
+                Q(localidad_ref=localidad)
+                | Q(pais=localidad.pais, localidad_clave=localidad.nombre_busqueda)
+            )
+
+        busqueda = params.get('search', '').strip()
+        if busqueda:
+            qs = qs.filter(
+                Q(nombre__icontains=busqueda) | Q(localidad_clave__icontains=normalizar(busqueda))
+            )
+        return qs.annotate(
+            _orden_destacada=Case(
+                When(destacada_hasta__gt=timezone.now(), then=Value(0)),
+                default=Value(1),
+                output_field=IntegerField(),
+            )
+        ).order_by('_orden_destacada', 'nombre', 'id')
+
     def perform_create(self, serializer):
         serializer.save(creado_por=self.request.user)
+
+
+class LocalidadViewSet(viewsets.ReadOnlyModelViewSet):
+    """Catálogo de localidades para el autocompletado: ?search=texto&pais=AR"""
+    serializer_class = LocalidadSerializer
+    permission_classes = [permissions.AllowAny]
+
+    def get_queryset(self):
+        qs = Localidad.objects.all()
+        params = self.request.query_params
+
+        pais = params.get('pais', '').strip().upper()
+        if pais:
+            qs = qs.filter(pais=pais)
+
+        texto = normalizar(params.get('search', ''))
+        if texto:
+            qs = qs.filter(nombre_busqueda__icontains=texto).annotate(
+                prioridad=Case(
+                    When(nombre_busqueda__startswith=texto, then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            ).order_by('prioridad', 'nombre')
+        return qs
 
 
 # ============================================================================
@@ -161,6 +221,12 @@ class PartidoViewSet(viewsets.ModelViewSet):
             return [EsUsuarioAutenticado(), EsOrganizador()]
         return super().get_permissions()
 
+    def list(self, request, *args, **kwargs):
+        # Los semanales ya jugados pasan a su próxima instancia antes de listar
+        if request.user.is_authenticated:
+            rotar_vencidas(self.get_queryset())
+        return super().list(request, *args, **kwargs)
+
     def retrieve(self, request, *args, **kwargs):
         partido = self.get_object()
         serializer_class = (
@@ -188,6 +254,9 @@ class PartidoViewSet(viewsets.ModelViewSet):
 
             cambios = []
             if partido.fecha_hora != fecha_hora:
+                if partido.periodicidad == 'unico':
+                    # La invitación de un partido único vence cuando empieza el partido
+                    Invitacion.objects.filter(partido=partido).update(fecha_expiracion=partido.fecha_hora)
                 cambios.append(f"nueva fecha: {fecha_local(partido.fecha_hora)}")
             if partido.cancha_id != cancha_id:
                 cambios.append(f"nueva cancha: {partido.cancha.nombre}")
@@ -207,10 +276,18 @@ class PartidoViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[EsUsuarioAutenticado, EsOrganizador])
     def cancelar(self, request, pk=None):
         """
-        Baja lógica del partido (solo organizador): lo marca como cancelado, cierra la
-        invitación y avisa a los participantes. No se puede cancelar si ya tiene resultado.
+        Baja lógica del partido (solo organizador): lo marca como cancelado y avisa a los
+        participantes. No se puede cancelar si ya tiene resultado.
+
+        Body (solo partidos semanales): {"alcance": "instancia" | "serie"} (default "instancia")
+        - instancia: se suspende solo esta fecha; la serie sigue con la próxima semana
+          (la invitación pasa a la nueva instancia).
+        - serie: se da de baja toda la serie y se cierra la invitación. Solo desde el partido vigente.
         """
         partido = self.get_object()
+        alcance = request.data.get('alcance', 'instancia')
+        if alcance not in ('instancia', 'serie'):
+            return _error("alcance debe ser 'instancia' o 'serie'")
 
         with transaction.atomic():
             partido = Partido.objects.select_for_update().get(pk=partido.pk)
@@ -220,18 +297,39 @@ class PartidoViewSet(viewsets.ModelViewSet):
             if hasattr(partido, 'resultado'):
                 return _error("No se puede cancelar un partido con resultado cargado")
 
+            semanal = partido.periodicidad == 'semanal'
+            vigente = semanal and es_vigente(partido)
+            if semanal and alcance == 'serie' and not vigente:
+                return _error("Solo se puede cancelar la serie desde su partido vigente")
+
+            fecha = fecha_local(partido.fecha_hora)
             partido.estado = Partido.Estado.CANCELADO
             partido.save(update_fields=['estado', 'updated_at'])
-            Invitacion.objects.filter(partido=partido).update(estado='cancelada')
+
+            siguiente = None
+            if semanal and vigente and alcance == 'instancia':
+                siguiente = crear_siguiente_instancia(partido)  # se lleva la invitación
+                mensaje = (
+                    f"El partido del {fecha} fue cancelado por el organizador. "
+                    f"La serie continúa el {fecha_local(siguiente.fecha_hora)}"
+                )
+            else:
+                Invitacion.objects.filter(partido=partido).update(estado='cancelada')
+                if semanal and alcance == 'serie':
+                    mensaje = f"El organizador canceló la serie de partidos (partido del {fecha})"
+                else:
+                    mensaje = f"El partido del {fecha} fue cancelado por el organizador"
 
             notificar_participantes(
                 partido,
                 tipo=Notificacion.Tipo.PARTIDO_CANCELADO,
-                mensaje=f"El partido del {fecha_local(partido.fecha_hora)} fue cancelado por el organizador",
+                mensaje=mensaje,
                 excluir_usuario=request.user,
             )
 
-        return Response(PartidoDetailSerializer(partido, context=self.get_serializer_context()).data)
+        datos = dict(PartidoDetailSerializer(partido, context=self.get_serializer_context()).data)
+        datos['siguiente_id'] = siguiente.id if siguiente else None
+        return Response(datos)
 
     @action(detail=True, methods=['post'], permission_classes=[EsUsuarioAutenticado])
     def cambiar_equipo(self, request, pk=None):
@@ -399,8 +497,88 @@ class PartidoViewSet(viewsets.ModelViewSet):
 # ============================================================================
 # RESULTADO Y ESTADÍSTICAS
 # ============================================================================
+class _ResultadoInvalido(Exception):
+    """El body de un resultado no es válido (se responde 400 con el mensaje)."""
+
+
+def _leer_resultado(partido, data):
+    """
+    Valida el body de un resultado (goles y estadísticas por jugador) contra los jugadores
+    activos del partido. Devuelve (goles_a, goles_b, estadisticas), con estadisticas como
+    [(usuario_id, goles, amarillas, rojas)]. Si no es válido lanza _ResultadoInvalido.
+    """
+    def entero_no_negativo(valor):
+        return isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0
+
+    goles_a = data.get('equipo_a_goles')
+    goles_b = data.get('equipo_b_goles')
+    estadisticas_data = data.get('estadisticas', [])
+
+    if not entero_no_negativo(goles_a) or not entero_no_negativo(goles_b):
+        raise _ResultadoInvalido("Goles inválidos")
+    if not isinstance(estadisticas_data, list):
+        raise _ResultadoInvalido("Estadísticas inválidas")
+
+    # Jugadores activos y su equipo
+    equipo_de = dict(
+        partido.participaciones.filter(estado='activo')
+        .values_list('usuario_id', 'equipo_asignado')
+    )
+
+    estadisticas = []
+    vistos = set()
+    goles_por_equipo = {'A': 0, 'B': 0}
+
+    for stat in estadisticas_data:
+        try:
+            uid = int(stat.get('usuario_id'))
+        except (TypeError, ValueError, AttributeError):
+            raise _ResultadoInvalido("Estadística con jugador inválido")
+
+        if uid not in equipo_de:
+            raise _ResultadoInvalido("Hay estadísticas de un jugador que no participa del partido")
+        if uid in vistos:
+            raise _ResultadoInvalido("Hay estadísticas duplicadas para un jugador")
+        vistos.add(uid)
+
+        goles = stat.get('goles')
+        amarillas = stat.get('amarillas')
+        rojas = stat.get('rojas')
+
+        if any(v is not None and not entero_no_negativo(v) for v in (goles, amarillas, rojas)):
+            raise _ResultadoInvalido("Las estadísticas deben ser enteros mayores o iguales a 0")
+        if (amarillas or 0) > 2 or (rojas or 0) > 1:
+            raise _ResultadoInvalido("Tarjetas fuera de rango")
+
+        if equipo_de[uid] in goles_por_equipo:
+            goles_por_equipo[equipo_de[uid]] += goles or 0
+
+        estadisticas.append((uid, goles, amarillas, rojas))
+
+    if goles_por_equipo['A'] > goles_a or goles_por_equipo['B'] > goles_b:
+        raise _ResultadoInvalido("La suma de goles individuales supera los goles del equipo")
+
+    return goles_a, goles_b, estadisticas
+
+
+def _guardar_estadisticas(resultado, estadisticas):
+    EstadisticasPartido.objects.bulk_create([
+        EstadisticasPartido(
+            resultado=resultado,
+            usuario_id=uid,
+            goles=goles,
+            tarjetas_amarillas=amarillas,
+            tarjetas_rojas=rojas,
+        )
+        for uid, goles, amarillas, rojas in estadisticas
+    ])
+
+
 class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
-    """ViewSet para resultados de partidos"""
+    """
+    Resultados de partidos. Los ven el organizador y los participantes del partido;
+    solo el organizador los crea y los modifica (PUT).
+    """
     queryset = Resultado.objects.all()
     serializer_class = ResultadoSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
@@ -430,15 +608,8 @@ class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
             ]
         }
         """
-        equipo_a_goles = request.data.get('equipo_a_goles')
-        equipo_b_goles = request.data.get('equipo_b_goles')
-        estadisticas_data = request.data.get('estadisticas', [])
-
         def error(msg):
             return Response({"error": msg}, status=status.HTTP_400_BAD_REQUEST)
-
-        def entero_no_negativo(valor):
-            return isinstance(valor, int) and not isinstance(valor, bool) and valor >= 0
 
         try:
             partido_id = int(request.data.get('partido_id'))
@@ -462,50 +633,10 @@ class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
         if partido.fecha_hora > timezone.now():
             return error("El partido todavía no se jugó")
 
-        if not entero_no_negativo(equipo_a_goles) or not entero_no_negativo(equipo_b_goles):
-            return error("Goles inválidos")
-
-        if not isinstance(estadisticas_data, list):
-            return error("Estadísticas inválidas")
-
-        # Jugadores activos y su equipo
-        equipo_de = dict(
-            partido.participaciones.filter(estado='activo')
-            .values_list('usuario_id', 'equipo_asignado')
-        )
-
-        estadisticas = []
-        vistos = set()
-        goles_por_equipo = {'A': 0, 'B': 0}
-
-        for stat in estadisticas_data:
-            try:
-                uid = int(stat.get('usuario_id'))
-            except (TypeError, ValueError, AttributeError):
-                return error("Estadística con jugador inválido")
-
-            if uid not in equipo_de:
-                return error("Hay estadísticas de un jugador que no participa del partido")
-            if uid in vistos:
-                return error("Hay estadísticas duplicadas para un jugador")
-            vistos.add(uid)
-
-            goles = stat.get('goles')
-            amarillas = stat.get('amarillas')
-            rojas = stat.get('rojas')
-
-            if any(v is not None and not entero_no_negativo(v) for v in (goles, amarillas, rojas)):
-                return error("Las estadísticas deben ser enteros mayores o iguales a 0")
-            if (amarillas or 0) > 2 or (rojas or 0) > 1:
-                return error("Tarjetas fuera de rango")
-
-            if equipo_de[uid] in goles_por_equipo:
-                goles_por_equipo[equipo_de[uid]] += goles or 0
-
-            estadisticas.append((uid, goles, amarillas, rojas))
-
-        if goles_por_equipo['A'] > equipo_a_goles or goles_por_equipo['B'] > equipo_b_goles:
-            return error("La suma de goles individuales supera los goles del equipo")
+        try:
+            goles_a, goles_b, estadisticas = _leer_resultado(partido, request.data)
+        except _ResultadoInvalido as e:
+            return error(str(e))
 
         fecha = timezone.localtime(partido.fecha_hora)
 
@@ -517,21 +648,11 @@ class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
 
             resultado = Resultado.objects.create(
                 partido=partido,
-                equipo_a_goles=equipo_a_goles,
-                equipo_b_goles=equipo_b_goles,
+                equipo_a_goles=goles_a,
+                equipo_b_goles=goles_b,
                 cargado_por=request.user
             )
-
-            EstadisticasPartido.objects.bulk_create([
-                EstadisticasPartido(
-                    resultado=resultado,
-                    usuario_id=uid,
-                    goles=goles,
-                    tarjetas_amarillas=amarillas,
-                    tarjetas_rojas=rojas,
-                )
-                for uid, goles, amarillas, rojas in estadisticas
-            ])
+            _guardar_estadisticas(resultado, estadisticas)
 
             destinatarios = partido.participaciones.filter(
                 estado='activo',
@@ -545,13 +666,66 @@ class ResultadoViewSet(viewsets.ReadOnlyModelViewSet):
                     tipo=Notificacion.Tipo.RESULTADO_CARGADO,
                     mensaje=(
                         f"El resultado del partido del día {fecha:%d/%m/%Y} "
-                        f"ha sido cargado: {equipo_a_goles} - {equipo_b_goles}"
+                        f"ha sido cargado: {goles_a} - {goles_b}"
                     ),
                 )
                 for uid in destinatarios
             ])
 
         return Response(ResultadoSerializer(resultado).data, status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        """
+        Modifica un resultado ya cargado (solo el organizador, en cualquier momento).
+        Mismo body que `crear_resultado` (sin `partido_id`): reemplaza los goles y las
+        estadísticas. Si algo cambió, avisa a los jugadores activos con cuenta.
+        """
+        resultado = self.get_object()
+        partido = resultado.partido
+
+        if partido.organizador != request.user:
+            return _error("Solo el organizador puede modificar el resultado", status.HTTP_403_FORBIDDEN)
+
+        try:
+            goles_a, goles_b, estadisticas = _leer_resultado(partido, request.data)
+        except _ResultadoInvalido as e:
+            return _error(str(e))
+
+        with transaction.atomic():
+            resultado = Resultado.objects.select_for_update().get(pk=resultado.pk)
+
+            antes = (
+                resultado.equipo_a_goles,
+                resultado.equipo_b_goles,
+                sorted(resultado.estadisticas.values_list(
+                    'usuario_id', 'goles', 'tarjetas_amarillas', 'tarjetas_rojas')),
+            )
+            if antes == (goles_a, goles_b, sorted(estadisticas)):
+                return Response(ResultadoSerializer(resultado).data)
+
+            resultado.equipo_a_goles = goles_a
+            resultado.equipo_b_goles = goles_b
+            resultado.save(update_fields=['equipo_a_goles', 'equipo_b_goles', 'updated_at'])
+            resultado.estadisticas.all().delete()
+            _guardar_estadisticas(resultado, estadisticas)
+
+            destinatarios = (
+                partido.participaciones.filter(estado='activo', usuario__is_registered=True)
+                .exclude(usuario=request.user)
+                .values_list('usuario_id', flat=True)
+            )
+            fecha = fecha_local(partido.fecha_hora, '%d/%m/%Y')
+            Notificacion.objects.bulk_create([
+                Notificacion(
+                    usuario_id=uid,
+                    partido=partido,
+                    tipo=Notificacion.Tipo.RESULTADO_CARGADO,
+                    mensaje=f"El resultado del partido del día {fecha} fue modificado: {goles_a} - {goles_b}",
+                )
+                for uid in destinatarios
+            ])
+
+        return Response(ResultadoSerializer(resultado).data)
 
 
 # ============================================================================
@@ -598,7 +772,11 @@ class InvitacionPorCodigoView(APIView):
     ignorar_token_invalido = True
 
     def get(self, request, codigo):
-        invitacion = get_object_or_404(Invitacion, codigo_unico=codigo)
+        invitacion = get_object_or_404(Invitacion.objects.select_related('partido'), codigo_unico=codigo)
+
+        # Si el partido semanal ya se jugó, la invitación pasa a la próxima instancia
+        if rotar_si_corresponde(invitacion.partido_id):
+            invitacion = Invitacion.objects.select_related('partido').get(pk=invitacion.pk)
 
         if not invitacion.esta_activa():
             return Response(
@@ -646,9 +824,11 @@ class AceptarInvitacionView(APIView):
         if equipo not in ('A', 'B'):
             return rechazar_antes("Equipo debe ser 'A' o 'B'")
 
-        if hasattr(partido, 'resultado') or (
-            partido.periodicidad == 'unico' and partido.fecha_hora <= timezone.now()
-        ):
+        if hasattr(partido, 'resultado') or partido.fecha_hora <= timezone.now():
+            if partido.periodicidad == 'semanal':
+                # Deja lista la próxima fecha: abrir de nuevo el link lleva a ese partido
+                rotar_si_corresponde(partido.pk)
+                return rechazar_antes('El partido ya se jugó. Abrí de nuevo el link para anotarte al próximo')
             return rechazar_antes('El partido ya se jugó')
 
         if not request.user.is_authenticated and (not nombre or not email):

@@ -2,7 +2,7 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from api.views import (
     TokenObtainPairViewCustom, RegistroView, UsuarioViewSet, CanchaViewSet,
-    PartidoViewSet, ResultadoViewSet, NotificacionViewSet, InvitacionPorCodigoView, AceptarInvitacionView
+    PartidoViewSet, ResultadoViewSet, NotificacionViewSet, InvitacionPorCodigoView, AceptarInvitacionView, LocalidadViewSet
 )
 
 router = DefaultRouter()
@@ -11,6 +11,7 @@ router.register(r'canchas', CanchaViewSet, basename='cancha')
 router.register(r'partidos', PartidoViewSet, basename='partido')
 router.register(r'resultados', ResultadoViewSet, basename='resultado')
 router.register(r'notificaciones', NotificacionViewSet, basename='notificacion')
+router.register(r'localidades', LocalidadViewSet, basename='localidad')
 
 urlpatterns = [
     path('', include(router.urls)),

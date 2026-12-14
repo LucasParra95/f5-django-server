@@ -155,6 +155,8 @@ class CupoTests(AceptarInvitacionBase):
     def test_sin_cupo_ni_lista_de_espera_devuelve_400(self):
         for equipo in ('A', 'A', 'B', 'B'):
             anotar(self.partido, crear_usuario(), equipo)
+        for _ in range(4):  # la lista de espera admite tantos jugadores como el cupo
+            anotar(self.partido, crear_usuario(), 'A', estado='en_espera')
 
         r = self.aceptar(nombre='Juan', email='juan@test.com', equipo='A')
 
