@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 from django.utils.html import escape
@@ -105,12 +106,49 @@ def _mandar_verificacion(email, nombre, token):
 # ============================================================================
 # Registro con verificación de email
 # ============================================================================
+def _avisar_cuenta_existente(usuario):
+    """
+    Si alguien intenta registrar un email que ya tiene cuenta, la respuesta de la API es la misma
+    que para un email nuevo (no revela qué cuentas existen) y el aviso le llega solo al dueño.
+    """
+    if not usuario.is_active:
+        return
+    espera = int(ESPERA_REENVIO.total_seconds())
+    if not cache.add(f'aviso-cuenta:{_hash(usuario.email)}', 1, timeout=espera):
+        return  # ya se avisó hace instantes: no se usa el sistema para spamear al dueño
+    login = f"{settings.FRONTEND_URL}/login"
+    recuperar = f"{settings.FRONTEND_URL}/recuperar-password"
+    texto = (
+        f"Hola {usuario.nombre}, alguien intentó crear una cuenta en F5-Club con este email, "
+        "pero ya tenés una cuenta.\n\n"
+        f"Si fuiste vos, iniciá sesión: {login}\n"
+        f"Si no recordás tu contraseña, restablecela: {recuperar}\n\n"
+        "Si no fuiste vos, ignorá este mensaje: tu cuenta no cambió."
+    )
+    html = (
+        f"<p>Hola {escape(usuario.nombre)}, alguien intentó crear una cuenta en F5-Club con este email, "
+        "pero ya tenés una cuenta.</p>"
+        f'<p>Si fuiste vos, <a href="{login}">iniciá sesión</a>. '
+        f'Si no recordás tu contraseña, <a href="{recuperar}">restablecela</a>.</p>'
+        "<p>Si no fuiste vos, ignorá este mensaje: tu cuenta no cambió.</p>"
+    )
+    enviar_email(destinatario=usuario.email, asunto='Ya tenés una cuenta en F5-Club', texto=texto, html=html)
+
+
 def solicitar_registro(nombre, email, password):
     """
     No crea el usuario: guarda la solicitud (con la clave ya hasheada) y manda el enlace.
     La cuenta recién se crea, o el fantasma recién se reclama, al confirmar el email.
+    Si el email ya tiene cuenta no se crea nada y se avisa al dueño; para quien llama es indistinguible.
     """
+    # Se hashea siempre: así el tiempo de respuesta no delata si la cuenta existe
     password_hash = make_password(password)
+
+    existente = Usuario.objects.filter(email=email, is_registered=True).first()
+    if existente is not None:
+        _avisar_cuenta_existente(existente)
+        return
+
     reciente = _token_reciente(Tipo.REGISTRO, email)
     if reciente:
         # Dentro de la espera no se manda otro email, pero se respetan los datos más nuevos
@@ -234,6 +272,14 @@ def eliminar_cuenta(usuario):
             )
         Invitacion.objects.filter(partido__organizador=usuario).update(estado='cancelada')
 
+        # Avisos a otros jugadores que nombraban a este usuario ("Se unió un nuevo participante...").
+        # Va ANTES de liberar sus participaciones: se buscan por los partidos en los que participa.
+        Notificacion.objects.filter(
+            tipo=Notificacion.Tipo.PARTICIPANTE_NUEVO,
+            partido__participaciones__usuario=usuario,
+            mensaje__contains=nombre_original,
+        ).delete()
+
         futuras = list(
             ParticipacionPartido.objects
             .filter(usuario=usuario, partido__estado=Partido.Estado.PROGRAMADO, partido__fecha_hora__gt=ahora)
@@ -245,12 +291,6 @@ def eliminar_cuenta(usuario):
         for partido in {p.partido_id: p.partido for p in futuras}.values():
             promover_lista_espera(partido)
 
-        # Avisos a otros jugadores que nombraban a este usuario ("Se unió un nuevo participante...")
-        Notificacion.objects.filter(
-            tipo=Notificacion.Tipo.PARTICIPANTE_NUEVO,
-            partido__participaciones__usuario=usuario,
-            mensaje__contains=nombre_original,
-        ).delete()
         Notificacion.objects.filter(usuario=usuario).delete()
         TokenEmail.objects.filter(usuario=usuario).delete()
         TokenEmail.objects.filter(email=usuario.email).delete()
