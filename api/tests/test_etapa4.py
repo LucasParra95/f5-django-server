@@ -95,14 +95,39 @@ class RegistroTests(Base):
         self.assertTrue(ParticipacionPartido.objects.filter(partido=partido, usuario=fantasma).exists())
 
     @mock.patch(ENVIAR)
-    def test_email_de_cuenta_registrada_devuelve_400(self, enviar):
-        crear_usuario(registrado=True, email='ana@test.com')
+    def test_email_de_cuenta_registrada_responde_igual_y_avisa_al_dueno(self, enviar):
+        existente = usuario_con_clave()
+        hash_anterior = existente.password_hash
 
-        for email in ('ana@test.com', 'ANA@test.com'):
-            with self.subTest(email=email):
-                r = self.registrar(email=email)
-                self.assertEqual(r.status_code, 400)
-                self.assertIn('email', r.data)
+        r_existente = self.registrar(email='ANA@test.com')
+        r_nuevo = self.registrar(email='otra@test.com')
+
+        self.assertEqual(r_existente.status_code, r_nuevo.status_code)
+        self.assertEqual(r_existente.data, r_nuevo.data)
+        self.assertFalse(TokenEmail.objects.filter(email='ana@test.com').exists())
+        existente.refresh_from_db()
+        self.assertEqual(existente.password_hash, hash_anterior)  # no se pisa nada
+
+        self.assertEqual(enviar.call_count, 2)
+        aviso = enviar.call_args_list[0].kwargs
+        self.assertEqual(aviso['destinatario'], 'ana@test.com')
+        self.assertIn('ya tenés una cuenta', aviso['texto'])
+
+    @mock.patch(ENVIAR)
+    def test_el_aviso_a_una_cuenta_existente_respeta_la_espera(self, enviar):
+        usuario_con_clave()
+
+        self.registrar()
+        self.registrar()
+
+        self.assertEqual(enviar.call_count, 1)
+
+    @mock.patch(ENVIAR)
+    def test_no_avisa_a_cuentas_inactivas(self, enviar):
+        usuario_con_clave(is_active=False)
+
+        self.assertEqual(self.registrar().status_code, 202)
+
         enviar.assert_not_called()
 
     @mock.patch(ENVIAR)

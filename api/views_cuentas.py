@@ -38,7 +38,7 @@ class RegistroView(_Publica):
         datos = serializer.validated_data
         cuentas.solicitar_registro(datos['nombre'].strip(), datos['email'], datos['password'])
         return Response(
-            {'detail': 'Te enviamos un email para confirmar tu cuenta.'},
+            {'detail': 'Te enviamos un email con los pasos para continuar.'},
             status=status.HTTP_202_ACCEPTED,
         )
 

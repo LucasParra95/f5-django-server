@@ -24,10 +24,8 @@ class RegistroSerializer(_ConClaves):
     email = serializers.EmailField()
 
     def validate_email(self, value):
-        value = value.strip().lower()
-        if Usuario.objects.filter(email=value, is_registered=True).exists():
-            raise serializers.ValidationError('Ya existe una cuenta con este email.')
-        return value
+        # No se verifica si ya existe una cuenta: eso revelaría qué emails están registrados
+        return value.strip().lower()
 
 
 class EmailSerializer(serializers.Serializer):
