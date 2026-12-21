@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ titulo }}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#F4F4ED; font-family:Arial, Helvetica, sans-serif; color:#17221D;">
+
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#F4F4ED; padding:32px 12px;">
+        <tr>
+            <td align="center">
+
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px; background-color:#FFFFFF; border-radius:12px; overflow:hidden;">
+
+                    <!-- Encabezado -->
+                    <tr>
+                        <td style="background-color:#1D5038; padding:28px 32px;">
+                            <div style="font-size:26px; font-weight:bold; letter-spacing:1px; color:#FFFFFF;">
+                                F5CLUB
+                            </div>
+                            <div style="margin-top:7px; font-size:13px; color:#D7EE91;">
+                                Menos vueltas para organizar. Más fútbol para disfrutar.
+                            </div>
+                        </td>
+                    </tr>
+
+                    <!-- Contenido -->
+                    <tr>
+                        <td style="padding:36px 32px 32px;">
+
+                            {% block contenido %}{% endblock %}
+
+                        </td>
+                    </tr>
+
+                    <!-- Pie -->
+                    <tr>
+                        <td style="padding:20px 32px; background-color:#F4F4ED; border-top:1px solid #E5E8DF;">
+                            <p style="margin:0; font-size:12px; line-height:18px; color:#657168;">
+                                Este mensaje fue enviado automáticamente por F5Club.
+                            </p>
+                            <p style="margin:6px 0 0; font-size:12px; color:#657168;">
+                                Si no realizaste esta solicitud, podés ignorar este correo.
+                            </p>
+                        </td>
+                    </tr>
+
+                </table>
+
+            </td>
+        </tr>
+    </table>
+
+</body>
+</html>

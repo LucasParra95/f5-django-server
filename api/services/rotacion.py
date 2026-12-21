@@ -43,6 +43,9 @@ def crear_siguiente_instancia(partido):
         periodicidad=partido.periodicidad,
         equipos_definidos=partido.equipos_definidos,
         serie=partido.serie,
+        cantidad_equipos=partido.cantidad_equipos,
+        nombre_equipo_a=partido.nombre_equipo_a,
+        nombre_equipo_b=partido.nombre_equipo_b,
     )
     nuevo._sin_invitacion = True  # hereda la invitación de la instancia anterior
     nuevo.save()

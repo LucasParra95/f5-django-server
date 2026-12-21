@@ -1,0 +1,40 @@
+{% extends "emails/base.html" %}
+
+{% block contenido %}
+
+<p style="margin:0 0 12px; font-size:15px; color:#286B4B; font-weight:bold;">
+    INFORMACIÓN DE TU CUENTA
+</p>
+
+<h1 style="margin:0 0 18px; font-size:26px; line-height:34px; color:#17221D;">
+    ¡Hola {{ nombre }}!
+</h1>
+
+<p style="margin:0 0 24px; font-size:15px; line-height:25px; color:#46534A;">
+    Alguien intentó crear una cuenta en F5Club utilizando esta dirección de email, pero ya existe una cuenta asociada.
+</p>
+
+<p style="margin:0 0 16px; font-size:15px; line-height:24px; color:#46534A;">
+    Si fuiste vos, podés ingresar a tu cuenta:
+</p>
+
+<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 24px;">
+    <tr>
+        <td align="center" bgcolor="#D7EE91" style="border-radius:7px;">
+            <a href="{{ login }}" style="display:inline-block; padding:15px 25px; color:#17221D; font-size:15px; font-weight:bold; text-decoration:none;">
+                Iniciar sesión
+            </a>
+        </td>
+    </tr>
+</table>
+
+<p style="margin:0 0 12px; font-size:14px; line-height:23px; color:#46534A;">
+    ¿No recordás tu contraseña?
+    <a href="{{ recuperar }}" style="color:#286B4B; font-weight:bold;">Podés restablecerla desde acá.</a>
+</p>
+
+<p style="margin:24px 0 0; font-size:13px; line-height:21px; color:#657168;">
+    Si no fuiste vos, podés ignorar este mensaje. Tu cuenta no sufrió ningún cambio.
+</p>
+
+{% endblock %}

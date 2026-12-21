@@ -1,0 +1,8 @@
+F5CLUB
+Menos vueltas para organizar. Más fútbol para disfrutar.
+
+{% block contenido %}{% endblock %}
+
+---
+Este mensaje fue enviado automáticamente por F5Club.
+Si no realizaste esta solicitud, podés ignorar este correo.

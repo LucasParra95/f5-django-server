@@ -25,7 +25,7 @@ SECRET_KEY = os.getenv('DJANGO_SECRET_KEY')
 
 # Email (Resend) y enlaces del frontend
 RESEND_API_KEY = os.getenv('RESEND_API_KEY', '')
-EMAIL_REMITENTE = os.getenv('EMAIL_REMITENTE', 'F5-Club <onboarding@resend.dev>')
+EMAIL_REMITENTE = os.getenv('EMAIL_REMITENTE', 'F5Club <onboarding@resend.dev>')
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:3000').rstrip('/')
 
 # SECURITY WARNING: don't run with debug turned on in production!
