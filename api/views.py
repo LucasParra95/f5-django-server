@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.pagination import PageNumberPagination
 from django.shortcuts import get_object_or_404
 from django.db import transaction
 from django.db.models import Q, Case, IntegerField, Value, When
@@ -147,10 +148,13 @@ class CanchaViewSet(viewsets.ModelViewSet):
         serializer.save(creado_por=self.request.user)
 
 
+class LocalidadesPagination(PageNumberPagination):
+    page_size = 5000
 class LocalidadViewSet(viewsets.ReadOnlyModelViewSet):
     """Catálogo de localidades para el autocompletado: ?search=texto&pais=AR"""
     serializer_class = LocalidadSerializer
     permission_classes = [permissions.AllowAny]
+    pagination_class = LocalidadesPagination
 
     def get_queryset(self):
         qs = Localidad.objects.all()
