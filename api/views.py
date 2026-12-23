@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.pagination import PageNumberPagination
 from django.shortcuts import get_object_or_404
 from django.db import transaction
 from django.db.models import Q, Case, IntegerField, Value, When
@@ -147,10 +148,13 @@ class CanchaViewSet(viewsets.ModelViewSet):
         serializer.save(creado_por=self.request.user)
 
 
+class LocalidadesPagination(PageNumberPagination):
+    page_size = 5000
 class LocalidadViewSet(viewsets.ReadOnlyModelViewSet):
     """Catálogo de localidades para el autocompletado: ?search=texto&pais=AR"""
     serializer_class = LocalidadSerializer
     permission_classes = [permissions.AllowAny]
+    pagination_class = LocalidadesPagination
 
     def get_queryset(self):
         qs = Localidad.objects.all()
@@ -323,6 +327,48 @@ class PartidoViewSet(viewsets.ModelViewSet):
         datos['siguiente_id'] = siguiente.id if siguiente else None
         return Response(datos)
 
+    @action(detail=True, methods=['post'], permission_classes=[EsUsuarioAutenticado, EsOrganizador])
+    def nombres_equipos(self, request, pk=None):
+        """
+        Cambia los nombres de los equipos (solo el organizador y solo premium).
+        Body: {"nombre_equipo_a": "...", "nombre_equipo_b": "..."} (cualquiera de los dos).
+        Aplica a este partido y a las fechas siguientes de su serie; las pasadas no cambian.
+        Un nombre vacío restablece el de fábrica y no requiere premium.
+        """
+        partido = self.get_object()
+
+        cambios = {}
+        for campo in ('nombre_equipo_a', 'nombre_equipo_b'):
+            if campo in request.data:
+                valor = request.data.get(campo)
+                if valor is None:
+                    valor = ''
+                if not isinstance(valor, str):
+                    return _error(f"{campo} inválido")
+                valor = ' '.join(valor.split())
+                if len(valor) > 40:
+                    return _error("Los nombres admiten hasta 40 caracteres")
+                cambios[campo] = valor
+
+        if not cambios:
+            return _error("Enviá al menos un nombre")
+        if any(cambios.values()) and not request.user.es_premium:
+            return _error(
+                "Personalizar los nombres de los equipos es una función premium",
+                status.HTTP_403_FORBIDDEN,
+            )
+
+        with transaction.atomic():
+            partido = Partido.objects.select_for_update().get(pk=partido.pk)
+            if partido.serie is not None:
+                afectados = Partido.objects.filter(serie=partido.serie, fecha_hora__gte=partido.fecha_hora)
+            else:
+                afectados = Partido.objects.filter(pk=partido.pk)
+            afectados.update(**cambios)
+            partido.refresh_from_db()
+
+        return Response(PartidoDetailSerializer(partido, context=self.get_serializer_context()).data)
+
     @action(detail=True, methods=['post'], permission_classes=[EsUsuarioAutenticado])
     def cambiar_equipo(self, request, pk=None):
         """
@@ -350,6 +396,10 @@ class PartidoViewSet(viewsets.ModelViewSet):
             partido = Partido.objects.select_for_update().get(pk=partido.pk)
 
             motivo = _motivo_bloqueo(partido)
+
+            if partido.cantidad_equipos == 1:
+                return _error("Este partido tiene un solo equipo")
+
             if motivo:
                 return _error(motivo)
             if partido.equipos_definidos and not es_organizador:
@@ -446,6 +496,10 @@ class PartidoViewSet(viewsets.ModelViewSet):
             return _error("Solo el organizador puede definir equipos", status.HTTP_403_FORBIDDEN)
 
         motivo = _motivo_bloqueo(partido)
+
+        if partido.cantidad_equipos == 1:
+            return _error("Este partido tiene un solo equipo")
+
         if motivo:
             return _error(motivo)
 
@@ -816,6 +870,9 @@ class AceptarInvitacionView(APIView):
         if equipo not in ('A', 'B'):
             return rechazar_antes("Equipo debe ser 'A' o 'B'")
 
+        if partido.cantidad_equipos == 1:
+            equipo = 'A'  # un solo equipo: no se elige
+
         if hasattr(partido, 'resultado') or partido.fecha_hora <= timezone.now():
             if partido.periodicidad == 'semanal':
                 # Deja lista la próxima fecha: abrir de nuevo el link lleva a ese partido
@@ -863,7 +920,10 @@ class AceptarInvitacionView(APIView):
             notificar_participantes(
                 partido,
                 tipo=Notificacion.Tipo.PARTICIPANTE_NUEVO,
-                mensaje=f"Se unió un nuevo participante al partido: {usuario.nombre} (Equipo {equipo})",
+                mensaje=(
+                    f"Se unió un nuevo participante al partido: {usuario.nombre}"
+                    + (f" (Equipo {equipo})" if partido.cantidad_equipos == 2 else "")
+                ),
                 excluir_usuario=usuario,
             )
 

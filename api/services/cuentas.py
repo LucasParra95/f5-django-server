@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.cache import cache
 from django.db import transaction
+from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.html import escape
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -83,22 +84,37 @@ def _consumir(token, tipo):
     return obj
 
 
-def _mandar(destinatario, asunto, intro, ruta, token, vigencia):
+def _mandar(destinatario, asunto, contexto, template, ruta, token):
     enlace = f"{settings.FRONTEND_URL}/{ruta}/{token}"
-    texto = f"{intro}\n\n{enlace}\n\n{vigencia}\nSi no fuiste vos, ignorá este mensaje."
-    html = (
-        f"<p>{escape(intro)}</p>"
-        f'<p><a href="{enlace}">{enlace}</a></p>'
-        f"<p>{escape(vigencia)}</p>"
-        "<p>Si no fuiste vos, ignorá este mensaje.</p>"
+
+    contexto = {
+        **contexto,
+        'enlace': enlace,
+        'titulo': asunto,
+    }
+
+    texto = render_to_string(
+        f'emails/{template}.txt',
+        contexto,
     )
-    return enviar_email(destinatario=destinatario, asunto=asunto, texto=texto, html=html)
+
+    html = render_to_string(
+        f'emails/{template}.html',
+        contexto,
+    )
+
+    return enviar_email(
+        destinatario=destinatario,
+        asunto=asunto,
+        texto=texto,
+        html=html,
+    )
 
 
 def _mandar_verificacion(email, nombre, token):
     return _mandar(
-        email, 'Confirmá tu email en F5-Club',
-        f'Hola {nombre}, confirmá tu email para activar tu cuenta de F5-Club.',
+        email, 'Confirmá tu email en F5Club',
+        f'Hola {nombre}, confirmá tu email para activar tu cuenta de F5Club.',
         'verificar-email', token, 'El enlace vale 24 horas.',
     )
 
@@ -118,21 +134,30 @@ def _avisar_cuenta_existente(usuario):
         return  # ya se avisó hace instantes: no se usa el sistema para spamear al dueño
     login = f"{settings.FRONTEND_URL}/login"
     recuperar = f"{settings.FRONTEND_URL}/recuperar-password"
-    texto = (
-        f"Hola {usuario.nombre}, alguien intentó crear una cuenta en F5-Club con este email, "
-        "pero ya tenés una cuenta.\n\n"
-        f"Si fuiste vos, iniciá sesión: {login}\n"
-        f"Si no recordás tu contraseña, restablecela: {recuperar}\n\n"
-        "Si no fuiste vos, ignorá este mensaje: tu cuenta no cambió."
+    contexto = {
+        'nombre': usuario.nombre,
+        'login': login,
+        'recuperar': recuperar,
+        'titulo': 'Ya tenés una cuenta en F5Club',
+    }
+
+    texto = render_to_string(
+        'emails/cuenta_existente.txt',
+        contexto,
     )
-    html = (
-        f"<p>Hola {escape(usuario.nombre)}, alguien intentó crear una cuenta en F5-Club con este email, "
-        "pero ya tenés una cuenta.</p>"
-        f'<p>Si fuiste vos, <a href="{login}">iniciá sesión</a>. '
-        f'Si no recordás tu contraseña, <a href="{recuperar}">restablecela</a>.</p>'
-        "<p>Si no fuiste vos, ignorá este mensaje: tu cuenta no cambió.</p>"
+
+    html = render_to_string(
+        'emails/cuenta_existente.html',
+        contexto,
     )
-    enviar_email(destinatario=usuario.email, asunto='Ya tenés una cuenta en F5-Club', texto=texto, html=html)
+
+    enviar_email(
+        destinatario=usuario.email,
+        asunto='Ya tenés una cuenta en F5Club',
+        texto=texto,
+        html=html,
+    )
+    enviar_email(destinatario=usuario.email, asunto='Ya tenés una cuenta en F5Club', texto=texto, html=html)
 
 
 def solicitar_registro(nombre, email, password):
@@ -206,11 +231,13 @@ def solicitar_recuperacion(email):
         return
     token = _crear_token(Tipo.RECUPERACION, email, usuario=usuario)
     _mandar(
-        email, 'Restablecé tu contraseña de F5-Club',
-        'Recibimos un pedido para restablecer tu contraseña de F5-Club.',
-        'restablecer-password', token, 'El enlace vale 1 hora y se puede usar una sola vez.',
+        email,
+        'Restablecé tu contraseña de F5Club',
+        {},
+        'recuperar_password',
+        'restablecer-password',
+        token,
     )
-
 
 def restablecer_password(token, password):
     """Cambia la clave con el enlace del email y cierra todas las sesiones abiertas. True si salió bien."""

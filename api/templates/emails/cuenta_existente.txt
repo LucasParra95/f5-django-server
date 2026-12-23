@@ -1,0 +1,13 @@
+¡Hola {{ nombre }}!
+
+Alguien intentó crear una cuenta en F5Club utilizando esta dirección de email, pero ya existe una cuenta asociada.
+
+Si fuiste vos, podés ingresar a tu cuenta:
+
+{{ login }}
+
+Si no recordás tu contraseña, podés restablecerla desde acá:
+
+{{ recuperar }}
+
+Si no fuiste vos, ignorá este mensaje. Tu cuenta no sufrió ningún cambio.

@@ -7,14 +7,14 @@ from api.services.notifications import fecha_local
 def promover_lista_espera(partido):
     """
     Pasa de `en_espera` a `activo` a quienes tengan lugar en su equipo, por orden de
-    llegada (created_at). Cada equipo admite `cupo_total // 2` jugadores activos.
+    llegada (created_at). Cada equipo admite `cupo_por_equipo` jugadores activos.
     Notifica a los promovidos que tengan cuenta y devuelve la lista de participaciones.
 
     Hay que llamarla cada vez que se libera un lugar (baneo, cambio de equipo) o
     cambia el cupo.
     """
     with transaction.atomic():
-        cupo_equipo = partido.cupo_total // 2
+        cupo_equipo = partido.cupo_por_equipo
         activos = {
             equipo: partido.participaciones.filter(estado='activo', equipo_asignado=equipo).count()
             for equipo in ('A', 'B')

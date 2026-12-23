@@ -1,6 +1,7 @@
 import re
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework.exceptions import PermissionDenied
 from django.contrib.auth.hashers import make_password
 from django.utils import timezone
 from api.models import (
@@ -17,18 +18,20 @@ class UsuarioSerializer(serializers.ModelSerializer):
     """Serializer básico de Usuario para lectura"""
     class Meta:
         model = Usuario
-        fields = ['id', 'nombre', 'email', 'is_registered', 'created_at']
-        read_only_fields = ['id', 'is_registered', 'created_at']
+        es_premium = serializers.BooleanField(read_only=True)
+        fields = ['id', 'nombre', 'email', 'is_registered', 'es_premium', 'created_at']
+        read_only_fields = ['id', 'is_registered', 'es_premium', 'created_at']
 
 class UsuarioPerfilSerializer(serializers.ModelSerializer):
     """Serializer para perfil de usuario con estadísticas"""
     partidos_jugados = serializers.SerializerMethodField()
     partidos_creados = serializers.SerializerMethodField()
     goles_totales = serializers.SerializerMethodField()
+    es_premium = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Usuario
-        fields = ['id', 'nombre', 'email', 'is_registered', 'created_at', 
+        fields = ['id', 'nombre', 'email', 'is_registered', 'es_premium', 'created_at', 
                   'partidos_jugados', 'partidos_creados', 'goles_totales']
         read_only_fields = fields
 
@@ -231,6 +234,7 @@ class PartidoListSerializer(serializers.ModelSerializer):
         fields = ['id', 'fecha_hora', 'organizador', 'organizador_nombre',
                   'cancha', 'cancha_nombre', 'cupo_total', 'invitacion', 'periodicidad',
                   'equipos_definidos', 'estado', 'participantes_count', 'cupo_disponible',
+                  'cantidad_equipos', 'cupo_por_equipo', 'equipo_a_nombre', 'equipo_b_nombre',
                   'created_at']
         read_only_fields = fields
 
@@ -258,8 +262,9 @@ class PartidoDetailSerializer(serializers.ModelSerializer):
                   'cancha', 'cancha_nombre', 'cupo_total', 'periodicidad',
                   'equipos_definidos', 'estado', 'resultado', 'invitacion',
                   'participantes', 'participantes_count', 'cupo_disponible',
+                  'cantidad_equipos', 'cupo_por_equipo', 'equipo_a_nombre', 'equipo_b_nombre',
                   'en_espera_count', 'created_at', 'updated_at']
-        read_only_fields = ['id', 'estado', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'estado', 'cantidad_equipos', 'created_at', 'updated_at']
 
     def get_participantes_count(self, obj):
         return obj.participaciones.filter(estado='activo').count()
@@ -306,7 +311,7 @@ class PartidoEditarSerializer(serializers.ModelSerializer):
 
     def validate_cupo_total(self, value):
         """El nuevo cupo no puede dejar sin lugar a jugadores activos de un equipo"""
-        cupo_equipo = value // 2
+        cupo_equipo = value if self.instance.cantidad_equipos == 1 else value // 2
         for equipo in ('A', 'B'):
             activos = self.instance.participaciones.filter(
                 estado='activo', equipo_asignado=equipo
@@ -324,7 +329,12 @@ class PartidoCrearSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Partido
-        fields = ['cancha', 'fecha_hora', 'cupo_total', 'periodicidad']
+        fields = ['cancha', 'fecha_hora', 'cupo_total', 'periodicidad', 'cantidad_equipos']
+
+    def validate_cantidad_equipos(self, value):
+        if value == 1 and not self.context['request'].user.es_premium:
+            raise PermissionDenied('Los partidos de un solo equipo son una función premium.')
+        return value
 
     def validate_cancha(self, value):
         if not value.activa:

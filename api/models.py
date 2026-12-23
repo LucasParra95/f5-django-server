@@ -23,6 +23,8 @@ class Usuario(models.Model):
     is_active = models.BooleanField(default=True)
     # Sube al cambiar/restablecer la clave o dar de baja: invalida los tokens anteriores
     sesion_version = models.IntegerField(default=0)
+    # Premium vigente mientras la fecha sea futura (se activa a mano hasta integrar los pagos)
+    premium_hasta = models.DateTimeField(null=True, blank=True)
     eliminado_en = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -34,6 +36,10 @@ class Usuario(models.Model):
     def is_authenticated(self):
         """Propiedad requerida por Django/DRF"""
         return self.is_registered
+
+    @property
+    def es_premium(self):
+        return self.premium_hasta is not None and self.premium_hasta > timezone.now()
 
     @property
     def is_anonymous(self):
@@ -294,6 +300,12 @@ class Partido(models.Model):
     cupo_total = models.IntegerField(validators=[MinValueValidator(4), MaxValueValidator(40)])  # Mínimo 4, máximo 40 jugadores
     periodicidad = models.CharField(max_length=20, choices=PERIODICIDAD_CHOICES, default='unico')
     equipos_definidos = models.BooleanField(default=False)
+    cantidad_equipos = models.PositiveSmallIntegerField(
+        choices=[(1, 'Un equipo (contra un rival externo)'), (2, 'Dos equipos')], default=2
+    )
+    # Vacío = nombre por defecto. Se editan por serie (acción `nombres_equipos`, solo premium)
+    nombre_equipo_a = models.CharField(max_length=40, blank=True)
+    nombre_equipo_b = models.CharField(max_length=40, blank=True)
     estado = models.CharField(max_length=20, choices=Estado.choices, default=Estado.PROGRAMADO)
     # Identifica a las instancias de un partido semanal (todas comparten la misma serie)
     serie = models.UUIDField(null=True, blank=True, db_index=True)
@@ -311,14 +323,29 @@ class Partido(models.Model):
     def save(self, *args, **kwargs):
         if self.periodicidad == 'semanal' and self.serie is None:
             self.serie = uuid.uuid4()
+        if self.cantidad_equipos == 1:
+            self.equipos_definidos = True  # con un solo equipo no hay nada que definir
         super().save(*args, **kwargs)
+
+    @property
+    def cupo_por_equipo(self):
+        """Con un solo equipo el cupo es de todo el grupo; con dos, la mitad por equipo."""
+        return self.cupo_total if self.cantidad_equipos == 1 else self.cupo_total // 2
+
+    @property
+    def equipo_a_nombre(self):
+        return self.nombre_equipo_a or ('Mi equipo' if self.cantidad_equipos == 1 else 'Equipo A')
+
+    @property
+    def equipo_b_nombre(self):
+        return self.nombre_equipo_b or ('Rival' if self.cantidad_equipos == 1 else 'Equipo B')
 
     def cupo_disponible(self, equipo=None):
         """
         Retorna cantidad de lugares disponibles.
         Si equipo es 'A' o 'B', retorna disponibles en ese equipo.
         """
-        cupo_equipo = self.cupo_total // 2
+        cupo_equipo = self.cupo_por_equipo
         
         if equipo not in ['A', 'B']:
             # Retorna cupo total disponible

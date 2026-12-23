@@ -1,0 +1,9 @@
+¡Hola {{ nombre }}!
+
+Para terminar de crear tu cuenta en F5Club, necesitamos que confirmes tu dirección de email.
+
+Confirmá tu email ingresando al siguiente enlace:
+
+{{ enlace }}
+
+El enlace vale 24 horas.

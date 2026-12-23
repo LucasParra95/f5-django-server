@@ -1,0 +1,39 @@
+{% extends "emails/base.html" %}
+
+{% block contenido %}
+
+<p style="margin:0 0 12px; font-size:15px; color:#286B4B; font-weight:bold;">
+    ACTIVACIÓN DE CUENTA
+</p>
+
+<h1 style="margin:0 0 18px; font-size:26px; line-height:34px; color:#17221D;">
+    ¡Hola {{ nombre }}!
+</h1>
+
+<p style="margin:0 0 24px; font-size:15px; line-height:25px; color:#46534A;">
+    Para terminar de crear tu cuenta en F5Club, necesitamos que confirmes tu dirección de email.
+</p>
+
+<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 24px;">
+    <tr>
+        <td align="center" bgcolor="#D7EE91" style="border-radius:7px;">
+            <a href="{{ enlace }}" style="display:inline-block; padding:15px 25px; color:#17221D; font-size:15px; font-weight:bold; text-decoration:none;">
+                Confirmar mi email
+            </a>
+        </td>
+    </tr>
+</table>
+
+<p style="margin:0 0 12px; font-size:13px; line-height:21px; color:#657168;">
+    Si el botón no funciona, copiá y pegá este enlace en tu navegador:
+</p>
+
+<p style="margin:0 0 24px; font-size:13px; line-height:21px; word-break:break-all;">
+    <a href="{{ enlace }}" style="color:#286B4B;">{{ enlace }}</a>
+</p>
+
+<p style="margin:0; font-size:13px; line-height:21px; color:#657168;">
+    Este enlace tiene una validez de 24 horas.
+</p>
+
+{% endblock %}
