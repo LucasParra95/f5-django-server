@@ -10,7 +10,7 @@ from rest_framework_simplejwt.tokens import AccessToken
 
 from api.models import Cancha, Notificacion, Resultado, Usuario
 
-from .helpers import anotar, crear_partido, crear_usuario
+from .helpers import anotar, crear_partido, crear_usuario, aceptacion_legal
 
 
 def token_de(usuario, vencido=False):
@@ -72,7 +72,7 @@ class AutenticacionTests(TestCase):
 
         r = self.client.post(
             reverse('aceptar-invitacion', kwargs={'partido_id': partido.id}),
-            {'codigo_unico': partido.invitacion.codigo_unico, 'nombre': 'Juan', 'email': 'juan@test.com'},
+            {'codigo_unico': partido.invitacion.codigo_unico, 'nombre': 'Juan', 'email': 'juan@test.com', **aceptacion_legal()},
             format='json',
         )
 
@@ -150,6 +150,8 @@ class AceptarInvitacionEtapa0Tests(TestCase):
 
     def aceptar(self, partido, **datos):
         datos.setdefault('codigo_unico', partido.invitacion.codigo_unico)
+        for campo, valor in aceptacion_legal().items():
+            datos.setdefault(campo, valor)
         return self.client.post(
             reverse('aceptar-invitacion', kwargs={'partido_id': partido.id}), datos, format='json'
         )

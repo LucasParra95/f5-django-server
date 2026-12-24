@@ -8,7 +8,6 @@ from django.core.cache import cache
 from django.db import transaction
 from django.template.loader import render_to_string
 from django.utils import timezone
-from django.utils.html import escape
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from api.models import (
@@ -48,8 +47,9 @@ def _hash(token):
     return hashlib.sha256(token.encode('utf-8')).hexdigest()
 
 
-def _crear_token(tipo, email, usuario=None, nombre='', password_hash=''):
+def _crear_token(tipo, email, usuario=None, nombre='', password_hash='', legal=None):
     """Crea un token nuevo y descarta los pendientes anteriores del mismo tipo y email."""
+    legal = legal or {}
     TokenEmail.objects.filter(tipo=tipo, email=email, usado_en__isnull=True).delete()
     plano = secrets.token_urlsafe(32)
     TokenEmail.objects.create(
@@ -58,6 +58,9 @@ def _crear_token(tipo, email, usuario=None, nombre='', password_hash=''):
         usuario=usuario,
         nombre=nombre,
         password_hash=password_hash,
+        tyc_version=legal.get('tyc_version', ''),
+        privacidad_version=legal.get('privacidad_version', ''),
+        aceptado_en=legal.get('aceptado_en'),
         token_hash=_hash(plano),
         expira_en=timezone.now() + VIGENCIA[tipo],
     )
@@ -85,37 +88,22 @@ def _consumir(token, tipo):
 
 
 def _mandar(destinatario, asunto, contexto, template, ruta, token):
+    """Renderiza emails/<template>.txt y .html (el .txt debe incluir {{ enlace }}) y envía el mail."""
     enlace = f"{settings.FRONTEND_URL}/{ruta}/{token}"
-
-    contexto = {
-        **contexto,
-        'enlace': enlace,
-        'titulo': asunto,
-    }
-
-    texto = render_to_string(
-        f'emails/{template}.txt',
-        contexto,
-    )
-
-    html = render_to_string(
-        f'emails/{template}.html',
-        contexto,
-    )
-
-    return enviar_email(
-        destinatario=destinatario,
-        asunto=asunto,
-        texto=texto,
-        html=html,
-    )
+    contexto = {**contexto, 'enlace': enlace, 'titulo': asunto}
+    texto = render_to_string(f'emails/{template}.txt', contexto)
+    html = render_to_string(f'emails/{template}.html', contexto)
+    return enviar_email(destinatario=destinatario, asunto=asunto, texto=texto, html=html)
 
 
 def _mandar_verificacion(email, nombre, token):
     return _mandar(
-        email, 'Confirmá tu email en F5Club',
-        f'Hola {nombre}, confirmá tu email para activar tu cuenta de F5Club.',
-        'verificar-email', token, 'El enlace vale 24 horas.',
+        email,
+        'Confirmá tu email en F5Club',
+        {'nombre': nombre},
+        'verificar_email',
+        'verificar-email',
+        token,
     )
 
 
@@ -132,35 +120,18 @@ def _avisar_cuenta_existente(usuario):
     espera = int(ESPERA_REENVIO.total_seconds())
     if not cache.add(f'aviso-cuenta:{_hash(usuario.email)}', 1, timeout=espera):
         return  # ya se avisó hace instantes: no se usa el sistema para spamear al dueño
-    login = f"{settings.FRONTEND_URL}/login"
-    recuperar = f"{settings.FRONTEND_URL}/recuperar-password"
     contexto = {
         'nombre': usuario.nombre,
-        'login': login,
-        'recuperar': recuperar,
+        'login': f"{settings.FRONTEND_URL}/login",
+        'recuperar': f"{settings.FRONTEND_URL}/recuperar-password",
         'titulo': 'Ya tenés una cuenta en F5Club',
     }
-
-    texto = render_to_string(
-        'emails/cuenta_existente.txt',
-        contexto,
-    )
-
-    html = render_to_string(
-        'emails/cuenta_existente.html',
-        contexto,
-    )
-
-    enviar_email(
-        destinatario=usuario.email,
-        asunto='Ya tenés una cuenta en F5Club',
-        texto=texto,
-        html=html,
-    )
-    enviar_email(destinatario=usuario.email, asunto='Ya tenés una cuenta en F5Club', texto=texto, html=html)
+    texto = render_to_string('emails/cuenta_existente.txt', contexto)
+    html = render_to_string('emails/cuenta_existente.html', contexto)
+    enviar_email(destinatario=usuario.email, asunto=contexto['titulo'], texto=texto, html=html)
 
 
-def solicitar_registro(nombre, email, password):
+def solicitar_registro(nombre, email, password, tyc_version, privacidad_version):
     """
     No crea el usuario: guarda la solicitud (con la clave ya hasheada) y manda el enlace.
     La cuenta recién se crea, o el fantasma recién se reclama, al confirmar el email.
@@ -168,6 +139,8 @@ def solicitar_registro(nombre, email, password):
     """
     # Se hashea siempre: así el tiempo de respuesta no delata si la cuenta existe
     password_hash = make_password(password)
+    # Lo que la persona aceptó, y cuándo: se traslada al usuario al confirmar el email
+    legal = {'tyc_version': tyc_version, 'privacidad_version': privacidad_version, 'aceptado_en': timezone.now()}
 
     existente = Usuario.objects.filter(email=email, is_registered=True).first()
     if existente is not None:
@@ -178,9 +151,11 @@ def solicitar_registro(nombre, email, password):
     if reciente:
         # Dentro de la espera no se manda otro email, pero se respetan los datos más nuevos
         reciente.nombre, reciente.password_hash = nombre, password_hash
-        reciente.save(update_fields=['nombre', 'password_hash'])
+        reciente.tyc_version, reciente.privacidad_version = tyc_version, privacidad_version
+        reciente.aceptado_en = legal['aceptado_en']
+        reciente.save(update_fields=['nombre', 'password_hash', 'tyc_version', 'privacidad_version', 'aceptado_en'])
         return
-    token = _crear_token(Tipo.REGISTRO, email, nombre=nombre, password_hash=password_hash)
+    token = _crear_token(Tipo.REGISTRO, email, nombre=nombre, password_hash=password_hash, legal=legal)
     _mandar_verificacion(email, nombre, token)
 
 
@@ -195,7 +170,12 @@ def reenviar_verificacion(email):
     if pendiente is None or timezone.now() - pendiente.created_at < ESPERA_REENVIO:
         return
     nombre, password_hash = pendiente.nombre, pendiente.password_hash
-    token = _crear_token(Tipo.REGISTRO, email, nombre=nombre, password_hash=password_hash)
+    legal = {
+        'tyc_version': pendiente.tyc_version,
+        'privacidad_version': pendiente.privacidad_version,
+        'aceptado_en': pendiente.aceptado_en,
+    }
+    token = _crear_token(Tipo.REGISTRO, email, nombre=nombre, password_hash=password_hash, legal=legal)
     _mandar_verificacion(email, nombre, token)
 
 
@@ -215,6 +195,11 @@ def confirmar_registro(token):
         usuario.nombre = obj.nombre
         usuario.password_hash = obj.password_hash
         usuario.is_registered = True
+        # Versión y fecha de lo que aceptó al pedir el registro (puede no ser la vigente si cambió desde entonces)
+        usuario.tyc_version_aceptada = obj.tyc_version or None
+        usuario.tyc_aceptado_en = obj.aceptado_en
+        usuario.privacidad_version_aceptada = obj.privacidad_version or None
+        usuario.privacidad_aceptada_en = obj.aceptado_en
         usuario.save()
 
         TokenEmail.objects.filter(tipo=Tipo.REGISTRO, email=obj.email).delete()
@@ -238,6 +223,7 @@ def solicitar_recuperacion(email):
         'restablecer-password',
         token,
     )
+
 
 def restablecer_password(token, password):
     """Cambia la clave con el enlace del email y cierra todas las sesiones abiertas. True si salió bien."""

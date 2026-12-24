@@ -6,7 +6,7 @@ from api.views import (
 )
 from api.views_cuentas import (
     RegistroView, VerificarEmailView, ReenviarVerificacionView, RecuperarPasswordView,
-    RestablecerPasswordView, CambiarPasswordView, EliminarCuentaView,
+    RestablecerPasswordView, CambiarPasswordView, EliminarCuentaView, VersionesLegalesView, AceptarLegalView
 )
 
 router = DefaultRouter()
@@ -29,4 +29,6 @@ urlpatterns = [
     path('usuarios/me/eliminar/', EliminarCuentaView.as_view(), name='eliminar-cuenta'),
     path('invitaciones/<str:codigo>/', InvitacionPorCodigoView.as_view(), name='invitacion-por-codigo'),
     path('partidos/<int:partido_id>/aceptar_invitacion/', AceptarInvitacionView.as_view(), name='aceptar-invitacion'),
+    path('legal/versiones/', VersionesLegalesView.as_view(), name='legal-versiones'),
+path('legal/aceptar/', AceptarLegalView.as_view(), name='legal-aceptar'),
 ]

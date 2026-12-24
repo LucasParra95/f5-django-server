@@ -1,3 +1,4 @@
+from django.conf import settings
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.exceptions import TokenError
@@ -19,9 +20,43 @@ class _ConClaves(serializers.Serializer):
         return data
 
 
-class RegistroSerializer(_ConClaves):
+def _validar_aceptacion(data):
+    errores = {}
+    if not data['acepta_tyc']:
+        errores['acepta_tyc'] = 'Tenés que aceptar los Términos y Condiciones.'
+    if not data['acepta_privacidad']:
+        errores['acepta_privacidad'] = 'Tenés que aceptar la Política de Privacidad.'
+    if (
+        data['tyc_version'] != settings.TYC_VERSION
+        or data['privacidad_version'] != settings.PRIVACIDAD_VERSION
+    ):
+        errores['legal'] = 'Los documentos legales se actualizaron. Recargá la página y volvé a leerlos.'
+    if errores:
+        raise serializers.ValidationError(errores)
+
+
+class _CamposAceptacion(serializers.Serializer):
+    """Aceptación de los documentos legales: la versión es la que la persona vio al aceptar."""
+    acepta_tyc = serializers.BooleanField()
+    acepta_privacidad = serializers.BooleanField()
+    tyc_version = serializers.CharField(max_length=20)
+    privacidad_version = serializers.CharField(max_length=20)
+
+
+class AceptacionLegalSerializer(_CamposAceptacion):
+    def validate(self, data):
+        _validar_aceptacion(data)
+        return data
+
+
+class RegistroSerializer(_ConClaves, _CamposAceptacion):
     nombre = serializers.CharField(max_length=150)
     email = serializers.EmailField()
+
+    def validate(self, data):
+        data = super().validate(data)  # las contraseñas coinciden
+        _validar_aceptacion(data)
+        return data
 
     def validate_email(self, value):
         # No se verifica si ya existe una cuenta: eso revelaría qué emails están registrados

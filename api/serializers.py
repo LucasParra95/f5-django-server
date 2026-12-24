@@ -19,8 +19,9 @@ class UsuarioSerializer(serializers.ModelSerializer):
     class Meta:
         model = Usuario
         es_premium = serializers.BooleanField(read_only=True)
-        fields = ['id', 'nombre', 'email', 'is_registered', 'es_premium', 'created_at']
-        read_only_fields = ['id', 'is_registered', 'es_premium', 'created_at']
+        requiere_aceptacion_legal = serializers.BooleanField(read_only=True)
+        fields = ['id', 'nombre', 'email', 'is_registered', 'es_premium', 'created_at', 'requiere_aceptacion_legal']
+        read_only_fields = ['id', 'is_registered', 'es_premium', 'created_at', 'requiere_aceptacion_legal']
 
 class UsuarioPerfilSerializer(serializers.ModelSerializer):
     """Serializer para perfil de usuario con estadísticas"""
@@ -28,10 +29,11 @@ class UsuarioPerfilSerializer(serializers.ModelSerializer):
     partidos_creados = serializers.SerializerMethodField()
     goles_totales = serializers.SerializerMethodField()
     es_premium = serializers.BooleanField(read_only=True)
+    requiere_aceptacion_legal = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Usuario
-        fields = ['id', 'nombre', 'email', 'is_registered', 'es_premium', 'created_at', 
+        fields = ['id', 'nombre', 'email', 'is_registered', 'es_premium', 'created_at', 'requiere_aceptacion_legal',
                   'partidos_jugados', 'partidos_creados', 'goles_totales']
         read_only_fields = fields
 

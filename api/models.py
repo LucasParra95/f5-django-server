@@ -1,5 +1,6 @@
 from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
+from django.conf import settings
 from django.db.models import Q
 from api.texto import normalizar
 from django.utils import timezone
@@ -26,6 +27,10 @@ class Usuario(models.Model):
     # Premium vigente mientras la fecha sea futura (se activa a mano hasta integrar los pagos)
     premium_hasta = models.DateTimeField(null=True, blank=True)
     eliminado_en = models.DateTimeField(null=True, blank=True)
+    tyc_version_aceptada = models.CharField(max_length=20, null=True, blank=True)
+    tyc_aceptado_en = models.DateTimeField(null=True, blank=True)
+    privacidad_version_aceptada = models.CharField(max_length=20, null=True, blank=True)
+    privacidad_aceptada_en = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -45,6 +50,13 @@ class Usuario(models.Model):
     def is_anonymous(self):
         """Propiedad requerida por Django/simplejwt"""
         return False
+
+    @property
+    def requiere_aceptacion_legal(self):
+        return (
+            self.tyc_version_aceptada != settings.TYC_VERSION
+            or self.privacidad_version_aceptada != settings.PRIVACIDAD_VERSION
+        )
 
     class Meta:
         ordering = ['-created_at']
@@ -81,6 +93,9 @@ class TokenEmail(models.Model):
         Usuario, on_delete=models.CASCADE, null=True, blank=True, related_name='tokens_email'
     )
     nombre = models.CharField(max_length=150, blank=True)
+    tyc_version = models.CharField(max_length=20, blank=True)
+    privacidad_version = models.CharField(max_length=20, blank=True)
+    aceptado_en = models.DateTimeField(null=True, blank=True)
     password_hash = models.CharField(max_length=255, blank=True)
     token_hash = models.CharField(max_length=64, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)

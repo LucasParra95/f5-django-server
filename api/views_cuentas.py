@@ -6,10 +6,11 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from api.serializers_cuentas import (
-    CambiarPasswordSerializer, EliminarCuentaSerializer, EmailSerializer, RegistroSerializer,
+    AceptacionLegalSerializer, CambiarPasswordSerializer, EliminarCuentaSerializer, EmailSerializer, RegistroSerializer,
     RestablecerPasswordSerializer, TokenRefreshSerializerCustom, TokenSerializer,
 )
 from api.services import cuentas
+from api.services.legal import registrar_aceptacion, versiones_vigentes
 
 ENLACE_INVALIDO = 'El enlace no es válido o ya venció'
 
@@ -36,7 +37,10 @@ class RegistroView(_Publica):
         serializer = RegistroSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         datos = serializer.validated_data
-        cuentas.solicitar_registro(datos['nombre'].strip(), datos['email'], datos['password'])
+        cuentas.solicitar_registro(
+            datos['nombre'].strip(), datos['email'], datos['password'],
+            datos['tyc_version'], datos['privacidad_version'],
+        )
         return Response(
             {'detail': 'Te enviamos un email con los pasos para continuar.'},
             status=status.HTTP_202_ACCEPTED,
@@ -115,3 +119,25 @@ class EliminarCuentaView(APIView):
             )
         cuentas.eliminar_cuenta(usuario)
         return Response({'detail': 'Tu cuenta fue eliminada y tus datos personales anonimizados.'})
+
+
+class VersionesLegalesView(APIView):
+    """Versiones vigentes de los documentos legales (públicas: las usan el registro y el alta de invitados)."""
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        return Response(versiones_vigentes())
+
+
+class AceptarLegalView(APIView):
+    """Un usuario registrado acepta las versiones vigentes (cuando cambiaron desde su última aceptación)."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        serializer = AceptacionLegalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        usuario = request.user
+        campos = registrar_aceptacion(usuario)
+        if campos:
+            usuario.save(update_fields=[*campos, 'updated_at'])
+        return Response({'requiere_aceptacion_legal': usuario.requiere_aceptacion_legal})

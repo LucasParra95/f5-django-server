@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 from api.models import Cancha, Notificacion, ParticipacionPartido, Partido
 from api.services.rotacion import rotar_si_corresponde
 
-from .helpers import anotar, crear_partido, crear_usuario
+from .helpers import aceptacion_legal, anotar, crear_partido, crear_usuario
 
 
 def premium(usuario, dias=30):
@@ -124,6 +124,7 @@ class UnEquipoTests(Base):
             {
                 'codigo_unico': self.partido.invitacion.codigo_unico,
                 'nombre': f'Jugador {n}', 'email': f'j{n}@test.com', 'equipo': equipo,
+                **aceptacion_legal(),
             },
             format='json',
         )
