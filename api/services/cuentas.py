@@ -113,9 +113,12 @@ def _mandar(destinatario, asunto, contexto, template, ruta, token):
 
 def _mandar_verificacion(email, nombre, token):
     return _mandar(
-        email, 'Confirmá tu email en F5Club',
-        f'Hola {nombre}, confirmá tu email para activar tu cuenta de F5Club.',
-        'verificar-email', token, 'El enlace vale 24 horas.',
+        email,
+        'Confirmá tu email en F5Club',
+        {'nombre': nombre},
+        'verificar-email',
+        'verificar-email',
+        token,
     )
 
 
