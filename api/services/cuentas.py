@@ -116,7 +116,7 @@ def _mandar_verificacion(email, nombre, token):
         email,
         'Confirmá tu email en F5Club',
         {'nombre': nombre},
-        'verificar-email',
+        'verificar_email',
         'verificar-email',
         token,
     )
