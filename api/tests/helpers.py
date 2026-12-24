@@ -42,3 +42,10 @@ def anotar(partido, usuario, equipo='A', estado='activo'):
         estado=estado,
         equipo_asignado=equipo,
     )
+
+def aceptacion_legal():
+    from django.conf import settings
+    return {
+        'acepta_tyc': True, 'acepta_privacidad': True,
+        'tyc_version': settings.TYC_VERSION, 'privacidad_version': settings.PRIVACIDAD_VERSION,
+    }

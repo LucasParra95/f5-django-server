@@ -9,7 +9,7 @@ from rest_framework.throttling import ScopedRateThrottle
 
 from api.models import Notificacion, ParticipacionPartido, Usuario
 
-from .helpers import anotar, crear_partido, crear_usuario
+from .helpers import anotar, crear_partido, crear_usuario, aceptacion_legal
 
 
 class AceptarInvitacionBase(TestCase):
@@ -26,6 +26,10 @@ class AceptarInvitacionBase(TestCase):
 
     def aceptar(self, partido=None, **datos):
         datos.setdefault('codigo_unico', self.codigo)
+
+        for campo, valor in aceptacion_legal().items():
+            datos.setdefault(campo, valor)
+
         return self.client.post(self.url(partido), datos, format='json')
 
     def participaciones(self):

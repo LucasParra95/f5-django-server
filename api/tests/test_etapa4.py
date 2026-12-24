@@ -12,7 +12,7 @@ from rest_framework.throttling import ScopedRateThrottle
 
 from api.models import Cancha, Notificacion, ParticipacionPartido, Partido, TokenEmail, Usuario
 
-from .helpers import anotar, crear_partido, crear_usuario
+from .helpers import aceptacion_legal, anotar, crear_partido, crear_usuario
 
 ENVIAR = 'api.services.cuentas.enviar_email'
 Tipo = Notificacion.Tipo
@@ -47,7 +47,10 @@ class Base(TestCase):
 # ---------------------------------------------------------------- registro con verificación
 class RegistroTests(Base):
     def registrar(self, **cambios):
-        datos = {'nombre': 'Ana', 'email': 'ana@test.com', 'password': 'secreto123', 'password2': 'secreto123'}
+        datos = {
+            'nombre': 'Ana', 'email': 'ana@test.com', 'password': 'secreto123', 'password2': 'secreto123',
+            **aceptacion_legal(),
+        }
         datos.update(cambios)
         return self.post('registro', datos)
 
@@ -111,7 +114,7 @@ class RegistroTests(Base):
         self.assertEqual(enviar.call_count, 2)
         aviso = enviar.call_args_list[0].kwargs
         self.assertEqual(aviso['destinatario'], 'ana@test.com')
-        self.assertIn('ya tenés una cuenta', aviso['texto'])
+        self.assertIn('ya existe una cuenta', aviso['texto'])
 
     @mock.patch(ENVIAR)
     def test_el_aviso_a_una_cuenta_existente_respeta_la_espera(self, enviar):
@@ -367,7 +370,10 @@ class EliminarCuentaTests(Base):
         self.eliminar()
         self.client.credentials()
 
-        self.post('registro', {'nombre': 'Ana', 'email': 'ana@test.com', 'password': 'secreto123', 'password2': 'secreto123'})
+        self.post('registro', {
+            'nombre': 'Ana', 'email': 'ana@test.com', 'password': 'secreto123', 'password2': 'secreto123',
+            **aceptacion_legal(),
+        })
         self.post('verificar-email', {'token': token_del_mail(enviar)})
 
         nueva = Usuario.objects.get(email='ana@test.com')

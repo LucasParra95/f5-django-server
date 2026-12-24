@@ -11,7 +11,7 @@ from rest_framework.test import APIClient
 from api.models import Invitacion, Notificacion, ParticipacionPartido, Partido
 from api.services.rotacion import rotar_si_corresponde, rotar_vencidas
 
-from .helpers import anotar, crear_partido, crear_usuario
+from .helpers import anotar, crear_partido, crear_usuario, aceptacion_legal
 
 Tipo = Notificacion.Tipo
 
@@ -33,6 +33,10 @@ class Base(TestCase):
 
     def aceptar(self, partido_id, codigo, **datos):
         datos.update(codigo_unico=codigo)
+
+        for campo, valor in aceptacion_legal().items():
+            datos.setdefault(campo, valor)
+            
         return self.client.post(
             reverse('aceptar-invitacion', kwargs={'partido_id': partido_id}), datos, format='json'
         )

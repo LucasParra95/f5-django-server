@@ -22,6 +22,8 @@ from api.serializers import (
 from api.services.lista_espera import promover_lista_espera
 from api.services.notifications import fecha_local, notificar_participantes
 from api.services.rotacion import crear_siguiente_instancia, es_vigente, rotar_si_corresponde, rotar_vencidas
+from api.serializers_cuentas import AceptacionLegalSerializer
+from api.services.legal import registrar_aceptacion
 
 
 # ============================================================================
@@ -845,11 +847,16 @@ class AceptarInvitacionView(APIView):
     def post(self, request, partido_id):
         partido = get_object_or_404(Partido, id=partido_id)
 
+        def texto(valor):
+            """Solo acepta strings: un número o una lista no deben romper con un 500."""
+            return valor.strip() if isinstance(valor, str) else ''
+
         codigo = request.data.get('codigo_unico')
-        nombre = request.data.get('nombre')
-        email = (request.data.get('email') or '').strip().lower()
+        nombre = texto(request.data.get('nombre'))
+        email = texto(request.data.get('email')).lower()
         equipo = request.data.get('equipo', 'A')
 
+        # Los helpers van ANTES de cualquier validación que los use
         def rechazar_antes(mensaje):
             return Response({'error': mensaje}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -859,6 +866,8 @@ class AceptarInvitacionView(APIView):
             return Response({'error': mensaje}, status=codigo_http)
 
         # --- Validaciones que no necesitan transacción ---
+        if not isinstance(codigo, str):
+            return rechazar_antes('Código de invitación inválido')
         try:
             invitacion = Invitacion.objects.get(partido=partido, codigo_unico=codigo)
         except Invitacion.DoesNotExist:
@@ -880,8 +889,20 @@ class AceptarInvitacionView(APIView):
                 return rechazar_antes('El partido ya se jugó. Abrí de nuevo el link para anotarte al próximo')
             return rechazar_antes('El partido ya se jugó')
 
-        if not request.user.is_authenticated and (not nombre or not email):
-            return rechazar_antes('Nombre y email requeridos')
+        if not request.user.is_authenticated:
+            if not nombre or not email:
+                return rechazar_antes('Nombre y email requeridos')
+            if len(nombre) > 150:
+                return rechazar_antes('El nombre es demasiado largo')
+
+            # Quien se anota sin cuenta tiene que aceptar los documentos legales vigentes
+            aceptacion = AceptacionLegalSerializer(data=request.data)
+            if not aceptacion.is_valid():
+                if 'legal' in aceptacion.errors:
+                    return rechazar_antes(str(aceptacion.errors['legal'][0]))
+                return rechazar_antes(
+                    'Para anotarte tenés que aceptar los Términos y Condiciones y la Política de Privacidad.'
+                )
 
         # --- Cupo y alta, con el partido bloqueado ---
         with transaction.atomic():
@@ -890,15 +911,22 @@ class AceptarInvitacionView(APIView):
             if request.user.is_authenticated:
                 usuario = request.user
             else:
-                usuario, _ = Usuario.objects.get_or_create(
+                usuario, creado = Usuario.objects.get_or_create(
                     email=email,
-                    defaults={'nombre': nombre, 'is_registered': False}
+                    defaults={'nombre': nombre, 'is_registered': False},
                 )
                 if usuario.is_registered:
                     return rechazar(
                         'Este email pertenece a una cuenta registrada. Iniciá sesión para unirte.',
                         status.HTTP_403_FORBIDDEN,
                     )
+                # El fantasma queda con el último nombre usado
+                if not creado and usuario.nombre != nombre:
+                    usuario.nombre = nombre
+                    usuario.save(update_fields=['nombre', 'updated_at'])
+                campos = registrar_aceptacion(usuario)  # no guarda: devuelve los campos que cambiaron
+                if campos:
+                    usuario.save(update_fields=[*campos, 'updated_at'])
 
             if ParticipacionPartido.objects.filter(partido=partido, usuario=usuario).exists():
                 return rechazar('Ya estás registrado en este partido')
